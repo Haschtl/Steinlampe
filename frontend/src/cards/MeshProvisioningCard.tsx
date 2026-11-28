@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Download, Loader2, Pencil, PlusCircle, RefreshCw, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, Loader2, Pencil, PlusCircle, RefreshCw, Trash2, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -14,6 +14,7 @@ import {
   forgetNode,
   MeshDiscovered,
   MeshNode,
+  parseNrfImport,
   provisionDevice,
   renameNode,
   resetMeshIdentity,
@@ -50,6 +51,32 @@ function MeshRoleBadge({ role }: { role: DeviceStatus['meshRole'] }) {
     <span className="chip-muted shrink-0">
       {t('label.meshRoleNone', 'Not part of a mesh yet')}
     </span>
+  );
+}
+
+// A plain file-picker button, not a drop zone - mesh JSON imports are rare
+// enough that a dedicated drag target would be more chrome than it's worth.
+// `id` just keeps each call site's <input> distinct in the DOM (the "no
+// network yet" and "Advanced" sections never render at the same time, but
+// there's no reason to rely on that not changing later).
+function ImportNrfButton({ id, onImport }: { id: string; onImport: (file: File) => void }) {
+  const { t } = useI18n();
+  return (
+    <label className="inline-flex cursor-pointer items-center gap-1 text-xs text-muted hover:text-text">
+      <input
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        id={id}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) onImport(file);
+        }}
+      />
+      <Upload className="h-3.5 w-3.5" />
+      {t('btn.meshImportNrf', 'Import nRF Mesh JSON')}
+    </label>
   );
 }
 
@@ -137,6 +164,23 @@ export function MeshProvisioningCard() {
       setNetworkError(e instanceof Error ? e.message : String(e));
     } finally {
       setNetworkBusy(false);
+    }
+  };
+
+  // Just fills the two fields below from an nRF Mesh JSON file (this lamp's
+  // own export, or a real nRF Mesh app export) - same as pasting the hex by
+  // hand, still requires the explicit Create/Join click below. Never
+  // auto-joins on its own: the file could be stale, wrong, or (for a real
+  // nRF Mesh export) contain a network this lamp has no business joining
+  // without the user actually looking at what got picked up first.
+  const importNrfFile = async (file: File) => {
+    setNetworkError(null);
+    try {
+      const { netKeyHex, appKeyHex } = parseNrfImport(await file.text());
+      setNetKeyInput(netKeyHex);
+      setAppKeyInput(appKeyHex);
+    } catch (e) {
+      setNetworkError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -303,6 +347,7 @@ export function MeshProvisioningCard() {
                   <Trans k="btn.meshCreate">Create network</Trans>
                 )}
               </Button>
+              <ImportNrfButton id="mesh-import-nrf-empty" onImport={importNrfFile} />
             </div>
             {networkError ? <p className="text-xs text-red-400">{networkError}</p> : null}
           </div>
@@ -464,6 +509,7 @@ export function MeshProvisioningCard() {
                     <Button disabled={networkBusy} onClick={createOrJoin}>
                       <Trans k="btn.meshCreate">Create / Join</Trans>
                     </Button>
+                    <ImportNrfButton id="mesh-import-nrf-advanced" onImport={importNrfFile} />
                   </div>
                   {networkError ? <p className="text-xs text-red-400">{networkError}</p> : null}
 

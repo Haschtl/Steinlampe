@@ -232,6 +232,38 @@ export async function fetchNrfExport(sendCmd: (cmd: string) => Promise<void>, ge
   return line;
 }
 
+/** Extracts the NetKey/AppKey this lamp's own "mesh network create <net>
+ * <app>" needs from an nRF Mesh (Mesh Configuration Database) JSON file -
+ * either one this lamp exported itself (fetchNrfExport()) or a real export
+ * from the nRF Mesh app. Only ever reads the first netKeys[]/appKeys[]
+ * entry - this firmware's own network model is a single NetKey+AppKey pair
+ * (see meshNetworkCreate() in src/mesh.cpp), so a multi-key nRF export
+ * (several networks' worth of keys in one file) only ever contributes its
+ * first of each here; which one that is isn't under this function's
+ * control, so a file with more than one of either is rejected outright
+ * rather than silently picking an arbitrary one. */
+export function parseNrfImport(jsonText: string): { netKeyHex: string; appKeyHex: string } {
+  let data: unknown;
+  try {
+    data = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Not valid JSON');
+  }
+  const isHex32 = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/i.test(v);
+  const obj = data as Record<string, unknown>;
+  const netKeys = Array.isArray(obj?.netKeys) ? obj.netKeys : [];
+  const appKeys = Array.isArray(obj?.appKeys) ? obj.appKeys : [];
+  if (netKeys.length !== 1 || appKeys.length !== 1) {
+    throw new Error(`Expected exactly one netKey and one appKey, found ${netKeys.length}/${appKeys.length}`);
+  }
+  const netKeyHex = (netKeys[0] as Record<string, unknown>)?.key;
+  const appKeyHex = (appKeys[0] as Record<string, unknown>)?.key;
+  if (!isHex32(netKeyHex) || !isHex32(appKeyHex)) {
+    throw new Error('netKeys[0].key / appKeys[0].key missing or not 32 hex characters');
+  }
+  return { netKeyHex: netKeyHex.toLowerCase(), appKeyHex: appKeyHex.toLowerCase() };
+}
+
 /** Resets this lamp's mesh identity back to factory-fresh (no role, no
  * network, no known nodes) - see meshResetIdentity() in src/mesh.cpp. Does
  * NOT reboot the lamp itself; the firmware's own feedback already says a
