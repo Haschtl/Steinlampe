@@ -441,6 +441,23 @@ static uint32_t bleLastNotifyMs = 0;
 // INDICATE was meant to get away from in the first place.
 static volatile bool bleIndicatePending = false;
 static uint32_t bleIndicatePendingSinceMs = 0;
+// How many connections the current chunk was actually sent to, and how many
+// of those have confirmed it so far - bleIndicatePending now only clears
+// once every one of them has (or the timeout below gives up on the rest).
+// Multi-client fix 2026-11-28: quarzlampeBleNotifyTxEvent() used to clear
+// bleIndicatePending on ANY connection's confirmation, with no idea which
+// one - so with 2+ simultaneous clients, the fastest one's ack let the next
+// chunk ship to EVERYONE, including a slower client that hadn't confirmed
+// the previous one yet. Confirmed live with two simultaneous BLE clients
+// (desktop app showing stale state while a second, faster client - the web
+// app - kept the shared pacing moving). Counting acks instead of tracking
+// which connHandle acked avoids needing a connHandle in the NOTIFY_TX event
+// forwarded from Mesh's own gap_event_cb() (scripts/patch_mesh_notify_tx.py)
+// - that event's signature doesn't carry one today, and patching an
+// already-idempotent build-time source patch to add one is a lot of
+// moving parts for what a simple counter already solves.
+static uint8_t bleIndicateSentCount = 0;
+static uint8_t bleIndicateAckCount = 0;
 // Safety net, not the normal path: if a client disconnects (or anything else
 // goes wrong) between an indicate being sent and its confirmation event,
 // nothing would ever clear bleIndicatePending otherwise, permanently
@@ -467,9 +484,16 @@ extern "C" void quarzlampeBleNotifyTxEvent(uint16_t attr_handle, int status, uin
   // status==0 only means "the ATT PDU was sent", not a confirmation - see
   // bleIndicatePending's own comment. Only the later, final-outcome event
   // (BLE_HS_EDONE/BLE_HS_ETIMEOUT/an error, all nonzero) should clear it.
+  // Doesn't know *which* connHandle this is for (see bleIndicateSentCount's
+  // comment) - counts instead, and only actually clears bleIndicatePending
+  // once every connection the current chunk was sent to has confirmed.
   if (indication && attr_handle == bleStatusCharHandle && status != 0)
   {
-    bleIndicatePending = false;
+    bleIndicateAckCount++;
+    if (bleIndicateAckCount >= bleIndicateSentCount)
+    {
+      bleIndicatePending = false;
+    }
   }
 }
 
@@ -580,6 +604,8 @@ static void flushBleNotification()
     bleNotifyCurrent = "";
     bleNotifyOffset = 0;
     bleIndicatePending = false;
+    bleIndicateSentCount = 0;
+    bleIndicateAckCount = 0;
     if (bleNotifyMutex && xSemaphoreTake(bleNotifyMutex, 0) == pdTRUE)
     {
       bleNotifyQueue.clear();
@@ -642,16 +668,18 @@ static void flushBleNotification()
   // assert for that case. bleIndicatePending (set below, cleared by
   // BLE_GAP_EVENT_NOTIFY_TX in bleGapEvent()) is what actually waits for the
   // peer's confirmation before this function is even called again.
-  bool sent = false;
+  uint8_t sentCount = 0;
   for (uint16_t connHandle : bleConnHandles)
   {
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, length);
     if (om && ble_gatts_indicate_custom(connHandle, bleStatusCharHandle, om) == 0)
-      sent = true;
+      sentCount++;
   }
   bleLastNotifyMs = now;
-  if (!sent)
+  if (sentCount == 0)
     return;
+  bleIndicateSentCount = sentCount;
+  bleIndicateAckCount = 0;
   bleIndicatePending = true;
   bleIndicatePendingSinceMs = now;
   bleNotifyOffset += length;
