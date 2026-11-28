@@ -95,13 +95,22 @@ export function RootLayout() {
     // the primary data source - the lamp already pushes a lightweight STATE|
     // line (plus other sensor/input lines) the moment anything actually
     // changes (see print.cpp emitLiveState), so this doesn't need to be
-    // frequent. Interval must stay comfortably under isStale's threshold.
+    // frequent, and it doesn't need the full "status raw"/STATUS| snapshot
+    // either - any parsed line updates lastStatusAt (see status.ts), so a
+    // single cheap on-demand group is just as good a liveness proof at a
+    // fraction of the size. Used to call refreshStatus() here (the full
+    // "status raw" round-trip, ~400-600 bytes / 20-30 indicate chunks at
+    // the 23-byte BLE MTU) every 10s for the *entire* connected session -
+    // continuous, not one-time, so this was by far the biggest recurring
+    // BLE cost in normal idle use. "status misc" is one of the smallest
+    // existing groups and otherwise unused here. Interval must stay
+    // comfortably under isStale's threshold.
     if (!status.connected) return;
     const id = setInterval(() => {
-      refreshStatus();
+      sendCmd('status misc').catch((e) => console.warn(e));
     }, 10000);
     return () => clearInterval(id);
-  }, [status.connected, refreshStatus]);
+  }, [status.connected, sendCmd]);
 
   useEffect(() => {
     if (status.connected) setShowConnectOverlay(false);
