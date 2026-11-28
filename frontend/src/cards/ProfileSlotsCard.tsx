@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Save } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { Button } from '@/components/ui/button';
@@ -63,6 +63,7 @@ export function ProfileSlotsCard({ profileSlot, setProfileSlot }: { profileSlot:
     if (raw !== undefined) previews[slot] = parseProfileCfg(raw);
   }
   const [confirmSlot, setConfirmSlot] = useState<number | null>(null);
+  const activeSlot = Number(profileSlot) || 1;
 
   // writeValueWithResponse (sendCmdReliable), not the fire-and-forget sendCmd:
   // confirmed live on a real Android phone (2026-11-26, chrome://inspect console)
@@ -83,15 +84,43 @@ export function ProfileSlotsCard({ profileSlot, setProfileSlot }: { profileSlot:
     }
   }, [sendCmdReliable]);
 
+  // On initial connect, only the active slot is actually visible (the "Load"
+  // dropdown's own trigger text) - fetching all 6 up front used to take
+  // ~6s (each ~240 bytes / ~12 BLE indicate chunks at the 23-byte MTU) just
+  // to populate 5 previews nobody's looking at yet. Fetch the active one
+  // eagerly; the rest only once its own response has actually arrived
+  // (status.profilePreviews, not just the write's own GATT ack - sendCmdReliable
+  // already resolves on that alone, well before the chunked response finishes).
   useEffect(() => {
     // Gate on statusReady (set once refreshStatus() has completed), not the
     // raw connected flag - firing this any earlier races the initial status
     // snapshot for the shared BLE notify queue/characteristic and can starve
     // STATUS| past useBle's wait timeout (see memory: Incomplete status
     // snapshot).
-    if (status.connected && status.statusReady) refreshPreviews();
+    if (status.connected && status.statusReady) {
+      sendCmdReliable(`profile show ${activeSlot}`).catch((e) => console.warn(e));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status.connected, status.statusReady]);
+
+  const othersFetchedRef = useRef(false);
+  useEffect(() => {
+    if (!status.connected) {
+      othersFetchedRef.current = false;
+      return;
+    }
+    if (othersFetchedRef.current) return;
+    if (status.statusReady && status.profilePreviews?.[activeSlot] !== undefined) {
+      othersFetchedRef.current = true;
+      (async () => {
+        for (const slot of SLOT_INDICES) {
+          if (slot === activeSlot) continue;
+          await sendCmdReliable(`profile show ${slot}`).catch((e) => console.warn(e));
+        }
+      })();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.connected, status.statusReady, status.profilePreviews?.[activeSlot]]);
 
   const handleLoad = (slot: number) => {
     // writeValueWithResponse, not the fire-and-forget sendCmd: on Android,
@@ -139,8 +168,6 @@ export function ProfileSlotsCard({ profileSlot, setProfileSlot }: { profileSlot:
         toast.error(t('err.profileSaveFailed', 'Profil konnte nicht gespeichert werden') + ': ' + msg);
       });
   };
-
-  const activeSlot = Number(profileSlot) || 1;
 
   return (
     <Card>
