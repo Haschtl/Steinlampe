@@ -2,7 +2,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Bluetooth, Copy, HelpCircle, Home, Loader2, LogOut, RefreshCw, Send, Settings, Wand2, Wrench, Zap, Sliders } from 'lucide-react';
+import { Bluetooth, Copy, Filter, HelpCircle, Home, Loader2, LogOut, Radio, RefreshCw, Send, Settings, Trash2, Wand2, Wrench, Zap, Sliders } from 'lucide-react';
 import { X } from 'lucide-react';
 import { ToastContainer, toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -488,31 +488,35 @@ export function RootLayout() {
 
             {logOpen && (
               <div className="mt-2 space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="pill cursor-pointer">
-                    <input
-                      type="checkbox"
-                      className="accent-accent"
-                      checked={liveLog}
-                      onChange={(e) => setLiveLog(e.target.checked)}
-                    />{" "}
-                    Live log
-                  </label>
-                  <label className="pill cursor-pointer">
-                    <input
-                      type="checkbox"
-                      className="accent-accent"
-                      checked={filterParsed}
-                      onChange={(e) => setFilterParsed(e.target.checked)}
-                    />{" "}
-                    {t("log.filter", "Filter status lines")}
-                  </label>
-                  <Button size="sm" variant="ghost" onClick={() => setLog([])}>
-                    {t("btn.clear", "Clear")}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    title={liveLog ? t('log.liveOn', 'Live log: on') : t('log.liveOff', 'Live log: off')}
+                    onClick={() => setLiveLog(!liveLog)}
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition ${
+                      liveLog ? 'border-accent bg-accent/15 text-accent' : 'border-border/70 text-muted hover:text-text'
+                    }`}
+                  >
+                    <Radio className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title={filterParsed ? t('log.filterOn', 'Filter status lines: on') : t('log.filterOff', 'Filter status lines: off')}
+                    onClick={() => setFilterParsed(!filterParsed)}
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition ${
+                      filterParsed ? 'border-accent bg-accent/15 text-accent' : 'border-border/70 text-muted hover:text-text'
+                    }`}
+                  >
+                    <Filter className="h-3.5 w-3.5" />
+                  </button>
+                  <div className="mx-1 h-5 w-px bg-border/70" aria-hidden />
+                  <Button size="sm" variant="ghost" title={t('btn.clear', 'Clear')} onClick={() => setLog([])}>
+                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
+                    title={t('btn.copy', 'Copy')}
                     onClick={async () => {
                       const text = log
                         .map((l) => `${new Date(l.ts).toLocaleTimeString([], { hour12: false })} ${l.line}`)
@@ -525,8 +529,7 @@ export function RootLayout() {
                       }
                     }}
                   >
-                    <Copy className="mr-1 h-3.5 w-3.5" />
-                    {t('btn.copy', 'Copy')}
+                    <Copy className="h-3.5 w-3.5" />
                   </Button>
                 </div>
                 <div
