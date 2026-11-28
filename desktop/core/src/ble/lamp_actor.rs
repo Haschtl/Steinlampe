@@ -283,7 +283,13 @@ async fn run_connected(
             line = line_rx.recv() => {
                 match line {
                     Some(line) => {
-                        if let Some(update) = parse_state_line(&line) {
+                        if line.starts_with("HEARTBEAT|") {
+                            // No fields of its own - just proves the link is
+                            // still actually delivering, independent of
+                            // whether anything STATE|-worthy changed. See
+                            // LampState::is_stale()'s own doc comment.
+                            state_tx.send_modify(|s| s.last_state_at = Some(std::time::Instant::now()));
+                        } else if let Some(update) = parse_state_line(&line) {
                             state_tx.send_modify(|s| s.apply_state_update(update));
                         }
                     }

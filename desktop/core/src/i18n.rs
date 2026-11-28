@@ -67,6 +67,7 @@ dict! {
     "status.on" => ["On", "An"],
     "status.off" => ["Off", "Aus"],
     "status.unknown" => ["?", "?"],
+    "status.stale" => ["stale", "veraltet"],
 
     // Tray menu.
     "tray.showConsole" => ["Show console", "Konsole \u{f6}ffnen"],

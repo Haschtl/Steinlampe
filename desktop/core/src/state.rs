@@ -7,8 +7,29 @@
 //!
 //! Example line (from `src/print.cpp`'s `emitLiveState`):
 //! `STATE|lamp=ON|bri=55.0|pattern=3|out=52.1|poti=N/A`
+//!
+//! `last_state_at` is also bumped by the firmware's unconditional
+//! `HEARTBEAT|ms=<millis>` line (see `lamp_actor.rs`'s connected loop) -
+//! that one carries no fields of its own, it exists purely so a
+//! long-idle lamp (no STATE| change in a while) still proves it's alive,
+//! letting `LampState::is_stale()` tell "really still live" apart from
+//! "last known state, who knows how long ago" - this app previously had
+//! no staleness tracking despite the web client having its own ("stale
+//! connection" watchdog) for the same real-world case: the tray kept
+//! showing whatever `LampState` it had last applied even if that BLE
+//! connection's actual delivery had silently stalled - observed live
+//! with two simultaneous clients connected (web app + this app) to the
+//! same lamp, where this app's own indicate delivery can lag behind
+//! without anything here noticing on its own.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long without *any* line (STATE| or HEARTBEAT|) before a connected
+/// lamp's displayed state should be treated as possibly outdated rather
+/// than trusted at face value. Comfortably above the firmware's own
+/// ~8s HEARTBEAT| interval (`BLE_HEARTBEAT_INTERVAL_MS` in comms.cpp)
+/// plus slack for BLE indicate-chunking delay under load.
+pub const STALE_THRESHOLD: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum ConnectionState {
@@ -82,6 +103,16 @@ impl LampState {
             self.pattern = update.pattern;
         }
         self.last_state_at = Some(Instant::now());
+    }
+
+    /// True once `STALE_THRESHOLD` has passed with no line at all (STATE|
+    /// or HEARTBEAT|) from this lamp - callers should treat `lamp_on`/
+    /// `brightness_pct` as "last known, unconfirmed" rather than current.
+    /// Always false before the first line ever arrives (`last_state_at`
+    /// still `None`) - that's `ConnectionState`'s job to represent, not
+    /// this.
+    pub fn is_stale(&self) -> bool {
+        self.last_state_at.is_some_and(|t| t.elapsed() > STALE_THRESHOLD)
     }
 }
 

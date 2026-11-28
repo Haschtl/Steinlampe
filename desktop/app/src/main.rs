@@ -411,6 +411,11 @@ struct LampSnapshot {
     connection: ConnectionState,
     lamp_on: Option<bool>,
     brightness_pct: Option<f32>,
+    /// True once this lamp's last line (STATE| or HEARTBEAT|) is older
+    /// than `LampState::STALE_THRESHOLD` - `lamp_on`/`brightness_pct`
+    /// above are last-known, not necessarily current, when this is set.
+    /// See `LampState::is_stale()`'s own doc comment for why this exists.
+    stale: bool,
     /// Surfaced in the tray tooltip when set (see `tooltip_text`) - without
     /// this, a lamp sitting in `ConnectionState::AwaitingPairing` (needs its
     /// switch/poti toggled to confirm pairing) gave zero signal anywhere the
@@ -434,13 +439,14 @@ fn snapshot_lamps(state: &Arc<Mutex<DaemonState>>) -> Vec<LampSnapshot> {
                 connection: s.connection.clone(),
                 lamp_on: s.lamp_on,
                 brightness_pct: s.brightness_pct,
+                stale: s.is_stale(),
                 last_error: s.last_error.clone(),
             }
         })
         .collect()
 }
 
-fn status_text(lang: Lang, connection: &ConnectionState, on: Option<bool>, brightness: Option<f32>) -> String {
+fn status_text(lang: Lang, connection: &ConnectionState, on: Option<bool>, brightness: Option<f32>, stale: bool) -> String {
     match connection {
         ConnectionState::Connected => {
             let power = match on {
@@ -448,9 +454,14 @@ fn status_text(lang: Lang, connection: &ConnectionState, on: Option<bool>, brigh
                 Some(false) => t(lang, "status.off"),
                 None => t(lang, "status.unknown"),
             };
-            match brightness {
+            let base = match brightness {
                 Some(b) => format!("{power} \u{b7} {b:.0}%"),
                 None => power.to_string(),
+            };
+            if stale {
+                format!("{base} ({})", t(lang, "status.stale"))
+            } else {
+                base
             }
         }
         ConnectionState::Connecting => t(lang, "status.connecting").to_string(),
@@ -486,7 +497,7 @@ fn build_menu(
         for lamp in lamps {
             let idx = index.idx_for(&lamp.key);
             let connected = lamp.connection == ConnectionState::Connected;
-            let status = status_text(lang, &lamp.connection, lamp.lamp_on, lamp.brightness_pct);
+            let status = status_text(lang, &lamp.connection, lamp.lamp_on, lamp.brightness_pct, lamp.stale);
             let submenu = Submenu::new(format!("{} \u{2014} {}", lamp.name, status), true);
 
             let toggle_label = if lamp.lamp_on == Some(true) { t(lang, "tray.turnOff") } else { t(lang, "tray.turnOn") };
