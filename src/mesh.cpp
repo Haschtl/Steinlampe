@@ -32,6 +32,7 @@ extern "C"
 #include "esp_ble_mesh_lighting_model_api.h"
 #include "esp_ble_mesh_networking_api.h"
 #include "esp_ble_mesh_provisioning_api.h"
+#include "host/ble_att.h" // ble_att_set_preferred_mtu() - see meshSetup()'s own comment
 #if ENABLE_BLE_MESH_PROVISIONER
 #include "esp_ble_mesh_local_data_operation_api.h" // esp_ble_mesh_get_primary_element_address()
 #include "host/ble_gap.h"                          // ble_gap_disc_active()
@@ -843,6 +844,23 @@ void meshSetup()
         return;
     }
     meshInitDone = true;
+    // esp_ble_mesh_init() -> bt_mesh_gatt_init() (esp_ble_mesh/core/
+    // nimble_host/adapter.c) unconditionally calls
+    // ble_att_set_preferred_mtu(BLE_MESH_GATT_DEF_MTU_SIZE) - which is
+    // literally 23 (adapter.h), the bare BLE minimum, chosen there for
+    // the Provisioning/Proxy GATT bearer's own interop reasons. That
+    // preference is a single global NimBLE host setting, not scoped to
+    // Mesh's own connections - it silently overwrote our own
+    // ble_att_set_preferred_mtu(517) call in startBle() (comms.cpp),
+    // which runs earlier (before this async mesh init completes), so
+    // every connection on this device - including our own custom GATT
+    // service's, no mesh traffic involved - was stuck unable to ever
+    // negotiate above 23 regardless of what the central asked for.
+    // Confirmed this was the actual root cause (not a Chrome/Android
+    // limitation) by reading esp_ble_mesh's own init code directly after
+    // observing MTU=23 on every connection all session. Re-assert our own
+    // preference now that Mesh's init has finished clobbering it.
+    ble_att_set_preferred_mtu(517);
     // esp_ble_mesh_init() -> bt_mesh_proxy_server_init() unconditionally
     // overwrites its own internal `device_name` buffer (esp_ble_mesh/core/
     // proxy_server.c) to the hardcoded "ESP-BLE-MESH" - confirmed on real
