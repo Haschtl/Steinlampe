@@ -284,3 +284,19 @@ export function fmtAddr(addr: number): string {
 export function fallbackNodeLabel(addr: number): string {
   return `Lamp ${fmtAddr(addr)}`;
 }
+
+/** Fire-and-forget brightness set for one mesh lamp (see "mesh bri" in
+ * src/command.cpp) - no acknowledgement, no status readback; the lamp
+ * either already has its Light Lightness Client AppKey-bound (one-time nRF
+ * Mesh setup) or this silently does nothing on the receiving end. */
+export async function sendMeshBrightness(sendCmd: (cmd: string) => Promise<void>, addr: number, pct: number): Promise<void> {
+  await sendCmd(`mesh bri ${fmtAddr(addr)} ${Math.round(pct)}`);
+}
+
+/** Fire-and-forget arbitrary text command for one mesh lamp via the Vendor
+ * Model (see "mesh cmd" in src/command.cpp) - same fire-and-forget caveat as
+ * sendMeshBrightness(). Used for pattern selection ("mode <n>"), which has
+ * no dedicated Bluetooth Mesh model of its own. */
+export async function sendMeshCommand(sendCmd: (cmd: string) => Promise<void>, addr: number, text: string): Promise<void> {
+  await sendCmd(`mesh cmd ${fmtAddr(addr)} ${text}`);
+}

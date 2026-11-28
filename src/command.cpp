@@ -454,13 +454,30 @@ static void cmd_Mesh(const String &line, const String &lower)
             sendFeedback(F("Usage: mesh rename <addr> <name>"));
         }
     }
+    else if (args.startsWith("cmd "))
+    {
+        String rest = args.substring(4);
+        while (rest.length() > 0 && rest[0] == ' ')
+            rest.remove(0, 1);
+        int sp = rest.indexOf(' ');
+        if (sp > 0)
+        {
+            uint16_t addr = (uint16_t)strtoul(rest.substring(0, sp).c_str(), nullptr, 0);
+            meshSendCommand(addr, rest.substring(sp + 1));
+            sendFeedback(String(F("[Mesh] cmd -> 0x")) + String(addr, HEX) + F(": ") + rest.substring(sp + 1));
+        }
+        else
+        {
+            sendFeedback(F("Usage: mesh cmd <addr> <text...>"));
+        }
+    }
 #endif
     else
     {
         sendFeedback(F("Usage: mesh on|off <addr> | mesh bri <addr> <pct>"
 #if ENABLE_BLE_MESH_PROVISIONER
                        " | mesh network create [<net> <app>] | mesh provision scan|stop|list|add|remove"
-                       " | mesh nodes | mesh rename <addr> <name> | mesh keys | mesh export nrf"
+                       " | mesh nodes | mesh rename <addr> <name> | mesh cmd <addr> <text> | mesh keys | mesh export nrf"
 #endif
                        ));
     }

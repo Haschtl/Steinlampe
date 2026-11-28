@@ -620,6 +620,7 @@ enum ProvStep : uint8_t
     PROV_STEP_APPKEY_ADD,
     PROV_STEP_BIND_ONOFF,
     PROV_STEP_BIND_LIGHTNESS,
+    PROV_STEP_BIND_VENDOR,
     PROV_STEP_SUB_ADD,
 };
 ProvStep provStep = PROV_STEP_IDLE;
@@ -759,13 +760,13 @@ void beginNodeConfig(uint16_t targetAddr)
     sendConfigMessage(ESP_BLE_MESH_MODEL_OP_APP_KEY_ADD, set);
 }
 
-void bindModel(uint16_t modelId)
+void bindModel(uint16_t modelId, uint16_t companyId = ESP_BLE_MESH_CID_NVAL)
 {
     esp_ble_mesh_cfg_client_set_state_t set{};
     set.model_app_bind.element_addr = provTargetAddr;
     set.model_app_bind.model_app_idx = 0;
     set.model_app_bind.model_id = modelId;
-    set.model_app_bind.company_id = ESP_BLE_MESH_CID_NVAL; // not a vendor model
+    set.model_app_bind.company_id = companyId;
     sendConfigMessage(ESP_BLE_MESH_MODEL_OP_MODEL_APP_BIND, set);
 }
 
@@ -799,6 +800,15 @@ void onConfigStepResult(uint32_t opcode, bool success)
         bindModel(ESP_BLE_MESH_MODEL_ID_LIGHT_LIGHTNESS_SRV);
         break;
     case PROV_STEP_BIND_LIGHTNESS:
+        // Binds the target's Vendor Model too, so a self-provisioned node
+        // can receive meshSendCommand()/"mesh cmd" out of the box - mirrors
+        // the OnOff/Lightness Server binds above rather than requiring a
+        // separate manual nRF Mesh step just for this one model, the same
+        // way those two already don't.
+        provStep = PROV_STEP_BIND_VENDOR;
+        bindModel(0x0001, COMPANY_ID);
+        break;
+    case PROV_STEP_BIND_VENDOR:
         if (provTargetGroup != 0)
         {
             provStep = PROV_STEP_SUB_ADD;
@@ -971,6 +981,44 @@ void meshSendLightness(uint16_t addr, float percent)
     esp_err_t err = esp_ble_mesh_light_client_set_state(&params, &set);
     if (err != ESP_OK)
         sendFeedback(String(F("[Mesh] Lightness send to 0x")) + String(addr, HEX) + F(" failed: ") + String(err));
+}
+
+void meshSendCommand(uint16_t addr, const String &text)
+{
+    if (vendorModels[0].keys[0] == ESP_BLE_MESH_KEY_UNUSED)
+    {
+        sendFeedback(F("[Mesh] Vendor Model has no AppKey bound - bind it via nRF Mesh first"));
+        return;
+    }
+    // No esp_ble_mesh_xxx_client_set_state() helper exists for an app-defined
+    // vendor opcode - esp_ble_mesh_client_model_send_msg() is the raw send
+    // API every typed helper above ultimately wraps.
+    //
+    // This project's mesh segment config (CONFIG_BLE_MESH_TX_SEG_MSG_COUNT=10,
+    // sdkconfig.defaults) caps a single message at roughly 100 usable bytes
+    // after the 3-byte vendor opcode - every built-in command (mode 7,
+    // quick 3, ...) fits comfortably; truncate defensively rather than let a
+    // caller silently overrun it.
+    constexpr size_t MAX_VENDOR_CMD_LEN = 100;
+    String payload = text;
+    if (payload.length() > MAX_VENDOR_CMD_LEN)
+    {
+        sendFeedback(String(F("[Mesh] cmd too long (")) + payload.length() + F(" bytes) - truncated to ") + MAX_VENDOR_CMD_LEN);
+        payload = payload.substring(0, MAX_VENDOR_CMD_LEN);
+    }
+
+    esp_ble_mesh_msg_ctx_t ctx{};
+    ctx.net_idx = 0; // single-subnet simplification, same as elsewhere in this file
+    ctx.app_idx = vendorModels[0].keys[0];
+    ctx.addr = addr;
+    ctx.send_ttl = ESP_BLE_MESH_TTL_DEFAULT;
+
+    esp_err_t err = esp_ble_mesh_client_model_send_msg(
+        &vendorModels[0], &ctx, VENDOR_OP_CMD,
+        (uint16_t)payload.length(), (uint8_t *)payload.c_str(),
+        0, false, ROLE_NODE);
+    if (err != ESP_OK)
+        sendFeedback(String(F("[Mesh] cmd send to 0x")) + String(addr, HEX) + F(" failed: ") + String(err));
 }
 
 // Our Generic OnOff/Light Lightness Servers are otherwise receive-only (see

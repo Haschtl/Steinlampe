@@ -30,6 +30,19 @@ void meshSendOnOff(uint16_t addr, bool on);
 void meshSendLightness(uint16_t addr, float percent);
 
 /**
+ * @brief Send an arbitrary text command (same syntax as every other
+ * transport - USB/BLE/BLE-MIDI) to a mesh address via the Vendor Model.
+ * Same AppKey-bound precondition as meshSendOnOff() (bind the Vendor Model
+ * via nRF Mesh's Model App Bind first). Self-provisioned nodes get this
+ * bound automatically on the *receiving* end (see beginNodeConfig()) - the
+ * sending lamp's own Vendor Model still needs a manual bind, same as
+ * onoffClient/lightnessClient already require today. Commands longer than
+ * ~100 bytes are truncated (this project's mesh segment config caps a single
+ * message there) - every built-in command fits comfortably.
+ */
+void meshSendCommand(uint16_t addr, const String &text);
+
+/**
  * @brief Pushes this lamp's current lampEnabled/masterBrightness into the
  * Generic OnOff Server's and Light Lightness Server's own state, publishing
  * a Status to whatever Publish Address a provisioner configured (if any).
