@@ -1,5 +1,6 @@
 #include <Arduino.h>
 
+#include "cmdqueue.h"
 #include "lamp_settings.h"
 #include "comms.h"
 #include "utils.h"
@@ -56,7 +57,7 @@ void executeClapCommand(uint8_t count)
     sendFeedback(String(F("[Clap] ")) + count + F("x -> ") + cmd);
     if (cmd.startsWith(F("clap ")))
         return; // avoid recursion
-    handleCommand(cmd);
+    enqueueCommandLine(CmdSource::Microphone, cmd);
 }
 #else
 void executeClapCommand(uint8_t)

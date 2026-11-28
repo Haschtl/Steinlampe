@@ -15,6 +15,7 @@
 #if ENABLE_BLE_MESH
 
 #include "lamp_mesh.h"
+#include "cmdqueue.h"
 #include "comms.h"
 #include "lamp_state.h"
 #include "print.h"
@@ -39,10 +40,11 @@ extern "C"
 #endif
 }
 
-// Provided by main.cpp/command.cpp's shared dispatcher - same function
-// every other transport (USB/BT-Serial/BLE custom protocol/BLE-MIDI) feeds
-// text commands into.
-void handleCommand(const String &line);
+// customModelCallback() below enqueues onto the shared command queue
+// (cmdqueue.h) rather than calling handleCommand() directly - this callback
+// runs on ESP-BLE-MESH's own internal task, which doesn't have the stack
+// headroom handleCommand() needs (see cmdqueue.h for the proven crash this
+// avoids).
 
 #if ENABLE_BLE_MESH_PROVISIONER
 // This lamp's own network identity once it can provision others - external
@@ -568,11 +570,7 @@ void customModelCallback(esp_ble_mesh_model_cb_event_t event, esp_ble_mesh_model
         return;
     if (param->model_operation.opcode != VENDOR_OP_CMD)
         return;
-    String cmd;
-    cmd.reserve(param->model_operation.length);
-    for (uint16_t i = 0; i < param->model_operation.length; ++i)
-        cmd += (char)param->model_operation.msg[i];
-    handleCommand(cmd);
+    enqueueCommandBytes(CmdSource::Mesh, param->model_operation.msg, param->model_operation.length);
 }
 
 #if ENABLE_BLE_MESH_PROVISIONER

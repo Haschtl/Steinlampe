@@ -2,6 +2,7 @@
 
 #if ENABLE_BLE && ENABLE_BLE_MIDI
 
+#include "cmdqueue.h"
 #include "comms.h"
 #include "midi_ble.h"
 #include "midi_show_control.h"
@@ -98,71 +99,6 @@ namespace
     }
   }
 
-  void handleMidiMessage(const uint8_t *data, size_t len)
-  {
-    uint8_t status = 0;
-    for (size_t i = 0; i < len; ++i)
-    {
-      uint8_t b = data[i];
-      // BLE MIDI wraps messages with timestamp bytes; skip a timestamp if two MSB bytes follow
-      if ((b & 0x80) && (i + 1 < len) && (data[i + 1] & 0x80))
-        continue;
-
-      // MIDI Show Control rides as SysEx (0xF0..0xF7), which the rest of
-      // this function doesn't parse - feed every non-timestamp byte to the
-      // reassembler unconditionally, it self-gates on being inside a SysEx
-      // span and ignores everything else.
-      feedMscByte(b);
-
-      if (b & 0x80) // status
-      {
-        status = b;
-        continue;
-      }
-      if (status == 0)
-        continue;
-
-      uint8_t type = status & 0xF0;
-      uint8_t chan = status & 0x0F;
-      if (type == 0x80 || type == 0x90) // Note Off / Note On
-      {
-        uint8_t note = b;
-        uint8_t vel = (i + 1 < len) ? data[i + 1] : 0;
-        String msg = F("[MIDI] ");
-        msg += (type == 0x90 && vel > 0) ? F("NoteOn ") : F("NoteOff ");
-        msg += F("ch=");
-        msg += String(chan + 1);
-        msg += F(" note=");
-        msg += String(note);
-        msg += F(" vel=");
-        msg += String(vel);
-        sendFeedback(msg);
-        if (type == 0x90 && vel > 0)
-          handleMappedNote(note, vel);
-        // consume velocity byte
-        ++i;
-        status = 0;
-      }
-      else if (type == 0xB0 && (b == 0x07 || b == 0x0A)) // CC vol/pan
-      {
-        uint8_t value = (i + 1 < len) ? data[i + 1] : 0;
-        String msg = F("[MIDI] CC ");
-        msg += String(b);
-        msg += F("=");
-        msg += String(value);
-        sendFeedback(msg);
-        handleMappedCC(b, value);
-        ++i;
-        status = 0;
-      }
-      else
-      {
-        // ignore other statuses, reset to wait for next status
-        status = 0;
-      }
-    }
-  }
-
   int midiAccessCb(uint16_t conn_handle, uint16_t attr_handle,
                    struct ble_gatt_access_ctxt *ctxt, void *arg)
   {
@@ -181,7 +117,12 @@ namespace
     uint16_t copyLen = len < sizeof(buf) ? len : (uint16_t)sizeof(buf);
     if (os_mbuf_copydata(ctxt->om, 0, copyLen, buf) != 0)
       return 0;
-    handleMidiMessage(buf, copyLen);
+    // Only copies+enqueues - no parsing, no feedMscByte(), no handleCommand()
+    // here anymore. This callback runs on the NimBLE host task (small
+    // stack); handleMidiMessage() (below, outside this anonymous namespace)
+    // now only ever runs from drainCommandQueue() on the Arduino loop task.
+    // See cmdqueue.h for why.
+    enqueueCommandBytes(CmdSource::MidiBle, buf, copyLen);
     return 0;
   }
 
@@ -204,6 +145,73 @@ namespace
       {0},
   };
 } // namespace
+
+// Called from drainCommandQueue() (comms.cpp), on the Arduino loop task -
+// never from midiAccessCb() directly anymore (see its comment above).
+void handleMidiMessage(const uint8_t *data, size_t len)
+{
+  uint8_t status = 0;
+  for (size_t i = 0; i < len; ++i)
+  {
+    uint8_t b = data[i];
+    // BLE MIDI wraps messages with timestamp bytes; skip a timestamp if two MSB bytes follow
+    if ((b & 0x80) && (i + 1 < len) && (data[i + 1] & 0x80))
+      continue;
+
+    // MIDI Show Control rides as SysEx (0xF0..0xF7), which the rest of
+    // this function doesn't parse - feed every non-timestamp byte to the
+    // reassembler unconditionally, it self-gates on being inside a SysEx
+    // span and ignores everything else.
+    feedMscByte(b);
+
+    if (b & 0x80) // status
+    {
+      status = b;
+      continue;
+    }
+    if (status == 0)
+      continue;
+
+    uint8_t type = status & 0xF0;
+    uint8_t chan = status & 0x0F;
+    if (type == 0x80 || type == 0x90) // Note Off / Note On
+    {
+      uint8_t note = b;
+      uint8_t vel = (i + 1 < len) ? data[i + 1] : 0;
+      String msg = F("[MIDI] ");
+      msg += (type == 0x90 && vel > 0) ? F("NoteOn ") : F("NoteOff ");
+      msg += F("ch=");
+      msg += String(chan + 1);
+      msg += F(" note=");
+      msg += String(note);
+      msg += F(" vel=");
+      msg += String(vel);
+      sendFeedback(msg);
+      if (type == 0x90 && vel > 0)
+        handleMappedNote(note, vel);
+      // consume velocity byte
+      ++i;
+      status = 0;
+    }
+    else if (type == 0xB0 && (b == 0x07 || b == 0x0A)) // CC vol/pan
+    {
+      uint8_t value = (i + 1 < len) ? data[i + 1] : 0;
+      String msg = F("[MIDI] CC ");
+      msg += String(b);
+      msg += F("=");
+      msg += String(value);
+      sendFeedback(msg);
+      handleMappedCC(b, value);
+      ++i;
+      status = 0;
+    }
+    else
+    {
+      // ignore other statuses, reset to wait for next status
+      status = 0;
+    }
+  }
+}
 
 void setupBleMidi()
 {

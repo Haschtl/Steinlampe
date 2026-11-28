@@ -1,5 +1,6 @@
 #include "comms.h"
 
+#include "cmdqueue.h"
 #include "lamp_config.h"
 #include "lamp_settings.h"
 #include "print.h"
@@ -224,9 +225,11 @@ bool allowBtAddr(const String &addr)
 static const size_t LINE_BUFFER_MAX = 5600;
 
 /**
- * @brief Append a character to the line buffer and dispatch full commands.
+ * @brief Append a character to the line buffer and enqueue full commands for
+ * drainCommandQueue() to dispatch - see cmdqueue.h for why this doesn't call
+ * handleCommand() directly anymore.
  */
-void processInputChar(String &buffer, char c)
+void processInputChar(String &buffer, char c, CmdSource source)
 {
   if (c == '\r')
     return;
@@ -236,13 +239,49 @@ void processInputChar(String &buffer, char c)
     if (!buffer.isEmpty())
     {
       armFeedback();
-      handleCommand(buffer);
+      enqueueCommandLine(source, buffer);
     }
     buffer = "";
   }
   else if (buffer.length() < LINE_BUFFER_MAX)
   {
     buffer += c;
+  }
+}
+
+/**
+ * @brief Pop and dispatch everything currently queued in cmdqueue - the one
+ * place handleCommand() is actually called from (always on this task, see
+ * cmdqueue.h). Mirrors each source's pre-queue behavior exactly: Serial/BLE
+ * already called armFeedback() in processInputChar() above before enqueuing;
+ * Mesh/MIDI-BLE/microphone never did (matches their old direct-call sites).
+ */
+void drainCommandQueue()
+{
+  CommandEvent evt;
+  while (popCommandEvent(evt))
+  {
+    switch (evt.source)
+    {
+    case CmdSource::Serial:
+    case CmdSource::Ble:
+    case CmdSource::Mesh:
+    case CmdSource::Microphone:
+    {
+      String line;
+      line.reserve(evt.len);
+      for (uint16_t i = 0; i < evt.len; i++)
+        line += (char)evt.data[i];
+      handleCommand(line);
+      break;
+    }
+    case CmdSource::MidiBle:
+#if ENABLE_BLE && ENABLE_BLE_MIDI
+      handleMidiMessage(evt.data, evt.len);
+#endif
+      break;
+    }
+    delete[] evt.data;
   }
 }
 
@@ -1558,6 +1597,7 @@ void trustListFeedback()
 
 void setupCommunications()
 {
+  initCommandQueue();
 #if ENABLE_BLE
   if (!bleNotifyMutex)
     bleNotifyMutex = xSemaphoreCreateMutex();
@@ -1598,7 +1638,7 @@ void pollCommunications()
   while (Serial.available())
   {
     char c = (char)Serial.read();
-    processInputChar(bufferUsb, c);
+    processInputChar(bufferUsb, c, CmdSource::Serial);
   }
 
 #if ENABLE_BT_SERIAL
@@ -1627,7 +1667,10 @@ void pollCommunications()
       if (btPairPending)
         continue; // commands are gated until pairing is confirmed
 #endif
-      processInputChar(bufferBt, c);
+      // BT-Classic is disabled in every current build (ENABLE_BT_SERIAL=0) -
+      // CmdSource::Serial is a placeholder here, not a real "BtSerial"
+      // source (none exists, see cmdqueue.h); fine since this is unreachable.
+      processInputChar(bufferBt, c, CmdSource::Serial);
     }
   }
 #endif
@@ -1707,11 +1750,15 @@ void pollCommunications()
 #endif
     {
       for (size_t i = 0; i < chunk.length(); i++)
-        processInputChar(bufferBle, chunk[i]);
+        processInputChar(bufferBle, chunk[i], CmdSource::Ble);
     }
   }
   flushBleNotification();
 #endif
+  // Every producer for this tick (Serial/BLE above, plus any Mesh/BLE-MIDI/
+  // microphone event that arrived between ticks) has enqueued by now -
+  // dispatch it all here, on this task's large stack. See cmdqueue.h.
+  drainCommandQueue();
 }
 
 /**
