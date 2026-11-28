@@ -538,14 +538,19 @@ static void cmd_On(const String &line, const String &lower)
 {
     setLampEnabled(true, "cmd on");
     saveSettings();
-    printStatusCore();
+    // Only lamp/bri actually change here - STATE| already carries both
+    // (and pattern/out/poti besides) at a fraction of STATUS|'s size, so
+    // there's no need to re-chunk the whole core line over this. See
+    // memory: status protocol redesign's "normal to see 20+ indicates on
+    // a single toggle?" follow-up.
+    queueLiveState(true);
 }
 
 static void cmd_Off(const String &line, const String &lower)
 {
     setLampEnabled(false, "cmd off");
     saveSettings();
-    printStatusCore();
+    queueLiveState(true);
 }
 
 static void cmd_Sync(const String &line, const String &lower)
@@ -559,7 +564,7 @@ static void cmd_Toggle(const String &line, const String &lower)
 {
     setLampEnabled(!lampEnabled, "cmd toggle");
     saveSettings();
-    printStatusCore();
+    queueLiveState(true);
 }
 
 static void cmd_Touch(const String &line, const String &lower)
