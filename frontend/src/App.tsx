@@ -90,27 +90,15 @@ export function RootLayout() {
     }
   }, []);
 
-  useEffect(() => {
-    // This is just a liveness heartbeat for the "stale" indicator above, not
-    // the primary data source - the lamp already pushes a lightweight STATE|
-    // line (plus other sensor/input lines) the moment anything actually
-    // changes (see print.cpp emitLiveState), so this doesn't need to be
-    // frequent, and it doesn't need the full "status raw"/STATUS| snapshot
-    // either - any parsed line updates lastStatusAt (see status.ts), so a
-    // single cheap on-demand group is just as good a liveness proof at a
-    // fraction of the size. Used to call refreshStatus() here (the full
-    // "status raw" round-trip, ~400-600 bytes / 20-30 indicate chunks at
-    // the 23-byte BLE MTU) every 10s for the *entire* connected session -
-    // continuous, not one-time, so this was by far the biggest recurring
-    // BLE cost in normal idle use. "status misc" is one of the smallest
-    // existing groups and otherwise unused here. Interval must stay
-    // comfortably under isStale's threshold.
-    if (!status.connected) return;
-    const id = setInterval(() => {
-      sendCmd('status misc').catch((e) => console.warn(e));
-    }, 10000);
-    return () => clearInterval(id);
-  }, [status.connected, sendCmd]);
+  // The "stale" indicator above no longer needs its own polling effect -
+  // the firmware now pushes an unconditional HEARTBEAT| line every ~8s on
+  // its own (comms.cpp's pollCommunications(), see print.cpp's
+  // printHeartbeat()), parsed in status.ts purely to bump lastStatusAt.
+  // Used to call refreshStatus() (the full "status raw" round-trip,
+  // ~400-600 bytes / 20-30 indicate chunks at the 23-byte BLE MTU) here
+  // every 10s for the *entire* connected session - by far the biggest
+  // recurring BLE cost in normal idle use. See memory: web app heartbeat
+  // was full status fetch.
 
   useEffect(() => {
     if (status.connected) setShowConnectOverlay(false);

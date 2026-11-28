@@ -239,6 +239,13 @@ export type DeviceStatus = {
  */
 export function parseStatusLine(line: string, setStatus: Dispatch<SetStateAction<DeviceStatus>>): boolean {
   if (!line) return false;
+  if (line.startsWith('HEARTBEAT|')) {
+    // Pure liveness ping, no fields worth keeping - just bumps lastStatusAt
+    // so the "stale connection" watchdog (App.tsx) doesn't need to actively
+    // poll anymore. See memory: web app heartbeat was full status fetch.
+    setStatus((s) => ({ ...s, lastStatusAt: Date.now() }));
+    return true;
+  }
   if (line.startsWith('STATE|')) {
     const kv: Record<string, string> = {};
     line
