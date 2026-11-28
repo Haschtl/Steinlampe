@@ -484,6 +484,7 @@ static constexpr uint8_t BLE_MAX_CONCURRENT_CLIENTS = 3;
 static std::vector<uint16_t> bleConnHandles;
 
 extern "C" void quarzlampeBleDisconnectEvent(uint16_t connHandle);
+static void resetBleCommandBuffer(); // fwd decl, defined near bufferBle/bleRxPending below
 
 // Called from scripts/patch_mesh_notify_tx.py's patch into esp_ble_mesh's
 // own gap_event_cb() (core/nimble_host/adapter.c), for a connection that
@@ -500,6 +501,7 @@ extern "C" void quarzlampeBleDisconnectEvent(uint16_t connHandle)
   if (it != bleConnHandles.end())
     bleConnHandles.erase(it);
   bleClientConnected = !bleConnHandles.empty();
+  resetBleCommandBuffer();
 }
 
 // Parses one of our settings.h UUID strings ("d94d86d7-...") into a native
@@ -727,6 +729,26 @@ static String bufferBle;
 // stack instead.
 static String bleRxPending;
 static SemaphoreHandle_t bleRxMutex = nullptr;
+
+// bufferBle/bleRxPending are global, not per-connection - a command left
+// half-written (no trailing '\n' yet) when a link drops used to sit there
+// until the NEXT connection's first write arrived, silently prepending
+// stale bytes onto it and corrupting that first command (confirmed live:
+// "status raw" came back "Unbekanntes Kommando" after a previous session
+// left a fragment behind, then worked immediately on the very next write
+// once the buffer was clean). Called from both disconnect paths - our own
+// BLE_GAP_EVENT_DISCONNECT and quarzlampeBleDisconnectEvent() (Mesh-routed
+// connections never reach the former at all) - see memory: status protocol
+// redesign's "always need a second connect" follow-up.
+static void resetBleCommandBuffer()
+{
+  bufferBle = "";
+  if (bleRxMutex && xSemaphoreTake(bleRxMutex, pdMS_TO_TICKS(20)) == pdTRUE)
+  {
+    bleRxPending = "";
+    xSemaphoreGive(bleRxMutex);
+  }
+}
 
 static ble_uuid128_t bleServiceUuid;
 static ble_uuid128_t bleCommandCharUuid;
@@ -1112,6 +1134,7 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
       Serial.println(addr);
     }
     bleLastAddr = addr;
+    resetBleCommandBuffer();
 #if ENABLE_PAIR_GESTURE_CONFIRM
     // A device that disconnected (or was dropped - see the pairing-timeout
     // check in pollCommunications()) while waiting on the physical-gesture
