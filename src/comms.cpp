@@ -2,6 +2,7 @@
 
 #include "lamp_config.h"
 #include "lamp_settings.h"
+#include "print.h"
 #include <vector>
 #include <deque>
 #include <algorithm>
@@ -475,6 +476,10 @@ extern "C" void quarzlampeBleNotifyTxEvent(uint16_t attr_handle, int status, uin
 static SemaphoreHandle_t bleNotifyMutex = nullptr;
 static constexpr size_t BLE_NOTIFY_QUEUE_MAX = 64;
 static constexpr uint32_t BLE_NOTIFY_INTERVAL_MS = 8;
+// Comfortably under the web/desktop clients' own "stale connection"
+// thresholds (25s in useBle.tsx's isStale) even accounting for BLE
+// indicate-chunking delay under load.
+static constexpr uint32_t BLE_HEARTBEAT_INTERVAL_MS = 8000;
 // Matches CONFIG_BT_NIMBLE_MAX_CONNECTIONS (not overridden in this project's
 // sdkconfig, default 3). Keeps us from re-arming advertising once the
 // controller can't accept another BLE link anyway.
@@ -1632,6 +1637,19 @@ void pollCommunications()
     }
   }
 #endif
+  // Unconditional liveness ping - independent of ENABLE_BLE_MESH, and of
+  // whether anything else actually changed (unlike STATE|, which only
+  // fires on a real change). printHeartbeat()/sendFeedback() already no-op
+  // when nothing is connected, so this is harmless to call unconditionally.
+  {
+    static uint32_t lastHeartbeatMs = 0;
+    uint32_t nowMs = millis();
+    if (nowMs - lastHeartbeatMs >= BLE_HEARTBEAT_INTERVAL_MS)
+    {
+      lastHeartbeatMs = nowMs;
+      printHeartbeat(true);
+    }
+  }
 #if ENABLE_PAIR_GESTURE_CONFIRM
   if (blePairPending && blePairStartMs > 0 && (millis() - blePairStartMs) > BLE_PAIR_TIMEOUT_MS)
   {

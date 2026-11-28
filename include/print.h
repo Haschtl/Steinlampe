@@ -82,6 +82,16 @@ void printStatusAll(const bool &force=false);
 void queueLiveState(const bool &force=false);
 
 /**
+ * @brief Unconditional periodic liveness ping (HEARTBEAT|ms=<millis>) -
+ * proof a connection is still actually being served, independent of
+ * whether anything else changed. Added 2026-11-28 to replace each client
+ * polling for this themselves (the web app's own "stale" watchdog used to
+ * call the full STATUS| fetch every 10s for this exact purpose). See
+ * memory: web app heartbeat was full status fetch.
+ */
+void printHeartbeat(const bool &force=false);
+
+/**
  * @brief Emit a pending rate-limited state event when due.
  */
 void flushLiveState();

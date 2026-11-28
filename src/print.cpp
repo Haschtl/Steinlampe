@@ -127,6 +127,20 @@ void flushLiveState()
         emitLiveState(false);
 }
 
+void printHeartbeat(const bool &force)
+{
+    static String line;
+    static bool lineReserved = false;
+    if (!lineReserved)
+    {
+        line.reserve(40);
+        lineReserved = true;
+    }
+    line = F("HEARTBEAT|ms=");
+    line += String(millis());
+    sendFeedback(line, force);
+}
+
 /**
  * @brief Print averaged touch sensor data for calibration purposes.
  */
