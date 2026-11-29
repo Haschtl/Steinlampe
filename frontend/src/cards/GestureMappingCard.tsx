@@ -6,6 +6,9 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useConnection } from '@/context/connection';
 import { fallbackNodeLabel, fetchKnownNodes, MeshNode } from '@/lib/meshProtocol';
+
+/** Bluetooth Mesh all-nodes address - every lamp in the mesh, the sender included. */
+const MESH_ALL_NODES = 0xffff;
 import {
   ActionKind,
   defaultRow,
@@ -109,6 +112,8 @@ export function GestureMappingCard() {
     const csv = rows.map(serializeRow).join(';');
     sendCmd(`gest set ${csv}`).catch((e) => console.warn(e));
   };
+
+  const meshTargets: MeshNode[] = [{ addr: MESH_ALL_NODES, uuidShort: '', name: '' }, ...meshNodes];
 
   const sendMeshTest = (row: GestureRow) => {
     if (row.action === 'mesh_on' && row.param1) sendCmd(`mesh on ${row.param1}`).catch((e) => console.warn(e));
@@ -230,39 +235,30 @@ export function GestureMappingCard() {
               {isMesh ? (
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="text-muted"><Trans k="label.gestMeshAddr">Lamp</Trans></span>
-                  {meshNodes.length > 0 ? (
-                    <>
-                      <Select
-                        value={meshNodes.some((n) => matchesMeshAddr(row.param1, n.addr)) ? row.param1 : CUSTOM_MESH_ADDR}
-                        onValueChange={(v) => updateRow(row.id, { param1: v === CUSTOM_MESH_ADDR ? '' : v })}
-                      >
-                        <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {meshNodes.map((n) => (
-                            <SelectItem key={n.addr} value={`0x${n.addr.toString(16)}`}>
-                              {n.name || fallbackNodeLabel(n.addr)}
-                            </SelectItem>
-                          ))}
-                          <SelectItem value={CUSTOM_MESH_ADDR}>{t('label.gestMeshCustom', 'Custom address…')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      {!meshNodes.some((n) => matchesMeshAddr(row.param1, n.addr)) ? (
-                        <Input
-                          placeholder="0xC001"
-                          className="w-24"
-                          value={row.param1}
-                          onChange={(e) => updateRow(row.id, { param1: e.target.value })}
-                        />
-                      ) : null}
-                    </>
-                  ) : (
+                  {/* "All lamps" (all-nodes address 0xFFFF) is always offered - it
+                      also reaches this lamp itself - plus every named lamp. */}
+                  <Select
+                    value={meshTargets.some((n) => matchesMeshAddr(row.param1, n.addr)) ? row.param1 : CUSTOM_MESH_ADDR}
+                    onValueChange={(v) => updateRow(row.id, { param1: v === CUSTOM_MESH_ADDR ? '' : v })}
+                  >
+                    <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {meshTargets.map((n) => (
+                        <SelectItem key={n.addr} value={`0x${n.addr.toString(16)}`}>
+                          {n.addr === MESH_ALL_NODES ? t('label.gestMeshAll', 'All lamps') : n.name || fallbackNodeLabel(n.addr)}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={CUSTOM_MESH_ADDR}>{t('label.gestMeshCustom', 'Custom address…')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {!meshTargets.some((n) => matchesMeshAddr(row.param1, n.addr)) ? (
                     <Input
                       placeholder="0xC001"
                       className="w-24"
                       value={row.param1}
                       onChange={(e) => updateRow(row.id, { param1: e.target.value })}
                     />
-                  )}
+                  ) : null}
                 </label>
               ) : null}
 
