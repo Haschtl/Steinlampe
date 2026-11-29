@@ -654,6 +654,15 @@ void lightingClientCallback(esp_ble_mesh_light_client_cb_event_t event, esp_ble_
 // one entry point for every vendor model's traffic, dispatched by opcode.
 void customModelCallback(esp_ble_mesh_model_cb_event_t event, esp_ble_mesh_model_cb_param_t *param)
 {
+    // meshSendCommand() only learns about queueing; the real send result
+    // (no route, missing key, ...) arrives here asynchronously.
+    if (event == ESP_BLE_MESH_MODEL_SEND_COMP_EVT)
+    {
+        if (param->model_send_comp.err_code && param->model_send_comp.opcode == VENDOR_OP_CMD)
+            sendFeedback(String(F("[Mesh] cmd send to 0x")) + String(param->model_send_comp.ctx->addr, HEX) +
+                         F(" failed: ") + String(param->model_send_comp.err_code));
+        return;
+    }
     if (event != ESP_BLE_MESH_MODEL_OPERATION_EVT)
         return;
     if (param->model_operation.opcode != VENDOR_OP_CMD)
@@ -748,7 +757,7 @@ constexpr uint8_t MAX_NODE_NAME_LEN = 16;
 struct KnownNode
 {
     uint16_t addr;
-    uint32_t uuidShort; // first 4 bytes of the device UUID, display only
+    uint32_t uuidShort; // uuidShortOf() (MAC tail), display only; 0 = unknown
     // User-facing label (frontend's device list) - empty until the user
     // renames it via `mesh rename`/the UI; falls back to the raw address
     // client-side. Aggregate-initializing a KnownNode with just {addr,
@@ -1111,9 +1120,10 @@ void meshSendCommand(uint16_t addr, const String &text)
         sendFeedback(F("[Mesh] Vendor Model has no AppKey bound - bind it via nRF Mesh first"));
         return;
     }
-    // No esp_ble_mesh_xxx_client_set_state() helper exists for an app-defined
-    // vendor opcode - esp_ble_mesh_client_model_send_msg() is the raw send
-    // API every typed helper above ultimately wraps.
+    // Our vendor model is a server model (no bt_mesh_client_t user data), so
+    // esp_ble_mesh_client_model_send_msg() rejects it asynchronously with
+    // "Invalid client user data" - the server send is a plain access-layer
+    // send to ctx.addr and needs no client state.
     //
     // This project's mesh segment config (CONFIG_BLE_MESH_TX_SEG_MSG_COUNT=10,
     // sdkconfig.defaults) caps a single message at roughly 100 usable bytes
@@ -1134,10 +1144,9 @@ void meshSendCommand(uint16_t addr, const String &text)
     ctx.addr = addr;
     ctx.send_ttl = ESP_BLE_MESH_TTL_DEFAULT;
 
-    esp_err_t err = esp_ble_mesh_client_model_send_msg(
+    esp_err_t err = esp_ble_mesh_server_model_send_msg(
         &vendorModels[0], &ctx, VENDOR_OP_CMD,
-        (uint16_t)payload.length(), (uint8_t *)payload.c_str(),
-        0, false, ROLE_NODE);
+        (uint16_t)payload.length(), (uint8_t *)payload.c_str());
     if (err != ESP_OK)
         sendFeedback(String(F("[Mesh] cmd send to 0x")) + String(addr, HEX) + F(" failed: ") + String(err));
 }
@@ -1531,6 +1540,12 @@ void meshSetKnownNodesFromCsv(const String &csv)
             KnownNode &n = knownNodes[knownNodeCount++];
             n.addr = (uint16_t)strtoul(entry.substring(0, c1).c_str(), nullptr, 16);
             n.uuidShort = (uint32_t)strtoul(entry.substring(c1 + 1, c2 > 0 ? c2 : entry.length()).c_str(), nullptr, 16);
+            // Entries saved before uuidShortOf() switched to the MAC tail
+            // hold 0xDD + the manufacturer prefix (same for every lamp) -
+            // the real ID was never stored, so show none rather than a
+            // wrong one. 0x3c6105 is that prefix once re-saved masked.
+            if (n.uuidShort > 0xFFFFFF || n.uuidShort == 0x3c6105)
+                n.uuidShort = 0;
             n.name[0] = '\0';
             if (c2 > 0)
             {
