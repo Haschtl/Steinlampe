@@ -1158,6 +1158,40 @@ static void startBleAdvertising()
   ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &advParams, bleGapEvent, NULL);
 }
 
+// A peer we already hold a bond for has started pairing from scratch: it
+// lost its keys (phone reset, "forget device", or the identity-type bug
+// scripts/patch_nimble_rl_identity_type.py fixes, which made phones drop
+// their bond). NimBLE's answer to anything but BLE_GAP_REPEAT_PAIRING_RETRY
+// is to silently ignore the Pairing Request - such a device could then
+// never pair again until someone wiped the lamp's bonds by hand. The old
+// bond gets dropped so the new pairing can run (by the caller - see
+// below), and this drops the address from the trust list too: new keys
+// mean there's no proof it's still the same device (a public address is
+// trivially claimed), so it gets re-confirmed - pairing gesture, or the
+// post-boot grace window - exactly like a first-time device.
+static void bleRevokeTrustForRepairing(const ble_addr_t &peerIdAddr)
+{
+  String addr = bleAddrToString(peerIdAddr);
+  bool wasTrusted = trustRemoveBle(addr, true);
+  if (feedbackAllowed())
+  {
+    Serial.print(F("[BLE] Erneute Kopplung von "));
+    Serial.print(addr);
+    Serial.println(wasTrusted ? F(" - alte Kopplung und Freigabe verworfen")
+                              : F(" - alte Kopplung verworfen"));
+  }
+}
+
+// Same, for a connection that came in through Mesh's own advertising -
+// forwarded from the vendored mesh adapter's BLE_GAP_EVENT_REPEAT_PAIRING
+// handler (scripts/patch_mesh_repeat_pairing.py), which deletes the bond
+// itself right after this returns and then answers RETRY.
+extern "C" void quarzlampeBleRepeatPairingEvent(const ble_addr_t *peerIdAddr)
+{
+  if (peerIdAddr)
+    bleRevokeTrustForRepairing(*peerIdAddr);
+}
+
 static int bleGapEvent(struct ble_gap_event *event, void *arg)
 {
   (void)arg;
@@ -1284,6 +1318,21 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
     if (bleShouldAdvertiseClassic())
       startBleAdvertising();
     break;
+  case BLE_GAP_EVENT_REPEAT_PAIRING:
+  {
+    // See bleRevokeTrustForRepairing(). Must delete exactly the bond
+    // NimBLE found - same identity key it looked it up with - because it
+    // re-checks and asks again in a loop for as long as this answers
+    // RETRY; if the delete fails, ignoring this one request is the only
+    // answer that can't hang the host task.
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) != 0)
+      return BLE_GAP_REPEAT_PAIRING_IGNORE;
+    if (ble_store_util_delete_peer(&desc.peer_id_addr) != 0)
+      return BLE_GAP_REPEAT_PAIRING_IGNORE;
+    bleRevokeTrustForRepairing(desc.peer_id_addr);
+    return BLE_GAP_REPEAT_PAIRING_RETRY;
+  }
   default:
     break;
   }
