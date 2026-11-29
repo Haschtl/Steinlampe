@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity,
@@ -6,10 +6,8 @@ import {
   ArrowRightCircle,
   ArrowUpDown,
   Blend,
-  Flashlight,
   Gauge,
   Palette,
-  Pause,
   Radar,
   RefreshCw,
   SlidersHorizontal,
@@ -19,6 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Collapsible } from '@/components/ui/collapsible';
 import { SliderRow } from '@/components/ui/slider-row';
 import { RangeSliderRow } from '@/components/ui/range-slider-row';
+import { LampPowerTile } from '@/components/LampPowerTile';
 import { PatternPalette } from '@/components/PatternPalette';
 import { PatternPreviewGraph } from '@/components/PatternPreviewGraph';
 import { useConnection } from '@/context/connection';
@@ -208,42 +207,6 @@ export function LampPowerCard() {
     sendCmd(next ? 'on' : 'off').catch((e) => console.warn(e));
   };
 
-  // The power switch and the brightness slider are the same control: a horizontal
-  // fill that tracks brightness, tapped to toggle power and dragged to set the level.
-  // Pointer handlers (not onClick) so a drag can be told apart from a tap - a plain
-  // click handler can't see the movement in between down and up.
-  const sliderRef = useRef<HTMLButtonElement | null>(null);
-  const dragRef = useRef<{ moved: boolean; startX: number } | null>(null);
-  const DRAG_THRESHOLD_PX = 4;
-
-  const brightnessFromClientX = (clientX: number) => {
-    const el = sliderRef.current;
-    if (!el) return brightness ?? 70;
-    const rect = el.getBoundingClientRect();
-    const pct = (clientX - rect.left) / rect.width;
-    return Math.min(100, Math.max(1, Math.round(pct * 100)));
-  };
-
-  const handleSliderPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    sliderRef.current?.setPointerCapture(e.pointerId);
-    dragRef.current = { moved: false, startX: e.clientX };
-  };
-
-  const handleSliderPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    if (!drag.moved && Math.abs(e.clientX - drag.startX) > DRAG_THRESHOLD_PX) drag.moved = true;
-    if (drag.moved) handleBrightness(brightnessFromClientX(e.clientX));
-  };
-
-  const endSliderDrag = () => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    if (drag && !drag.moved) handleLampToggle(!lampOn);
-  };
-
-  const brightnessPct = Math.round(brightness ?? 70);
-
   return (
     <Card>
       <CardHeader className="flex-wrap">
@@ -282,86 +245,16 @@ export function LampPowerCard() {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <motion.button
-          type="button"
-          ref={sliderRef}
-          onPointerDown={handleSliderPointerDown}
-          onPointerMove={handleSliderPointerMove}
-          onPointerUp={endSliderDrag}
-          onPointerCancel={endSliderDrag}
-          className="relative flex w-full items-center justify-between overflow-hidden rounded-2xl border border-accent/50 px-6 py-6 text-left text-lg font-semibold shadow-[0_15px_40px_rgba(0,0,0,0.35)] focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
-          style={{ touchAction: 'none' }}
-          animate={{
-            scale: lampOn ? 1.01 : 1,
-            boxShadow: lampOn
-              ? "0 0 30px rgba(255,200,120,0.35), 0 15px 50px rgba(0,0,0,0.35)"
-              : "0 10px 25px rgba(0,0,0,0.3)",
-          }}
-        >
-          {/* Dark track - the "unfilled" rest of the brightness range. */}
-          <div className="absolute inset-0 bg-[linear-gradient(120deg,rgba(40,50,70,0.7),rgba(20,24,36,0.8))]" />
-          {/* Brightness fill: grows left-to-right with the level, dim while off so the
-              level stays visible (tapping turns the lamp back on at this same level). */}
-          <motion.div
-            className="absolute inset-y-0 left-0"
-            initial={false}
-            animate={{ width: `${brightnessPct}%` }}
-            transition={dragRef.current ? { duration: 0 } : { type: 'spring', stiffness: 260, damping: 30 }}
-            style={{
-              background: lampOn
-                ? "linear-gradient(135deg, rgba(255,214,134,0.9), rgba(255,140,90,0.75))"
-                : "rgba(255,255,255,0.08)",
-            }}
-          />
-          <motion.div
-            className="absolute -inset-10 opacity-40"
-            initial={{ rotate: 0 }}
-            animate={{ rotate: lampOn ? 12 : -8 }}
-            transition={{ duration: 1.4, ease: "easeInOut" }}
-            style={{
-              background:
-                lampOn
-                  ? "radial-gradient(45% 35% at 50% 50%, rgba(var(--accent-rgb),0.4), transparent 60%)"
-                  : "radial-gradient(45% 35% at 50% 50%, rgba(var(--accent-rgb),0.2), transparent 60%)",
-              filter: "blur(45px)",
-              opacity: lampOn ? energy : 0.35,
-            }}
-          />
-          <div className="relative z-10 flex items-center gap-3 text-shadow">
-            {lampOn ? (
-              <Pause className="h-6 w-6 text-amber-200 drop-shadow" />
-            ) : (
-              <Flashlight className="h-6 w-6 text-sky-200 drop-shadow" />
-            )}
-            <div className="flex flex-col leading-tight">
-              <span className="text-base text-muted">
-                <Trans k="title.lamp">Lamp</Trans>
-              </span>
-              <span className="text-2xl tracking-wide">
-                {lampOn ? (
-                  <Trans k="btn.on">On</Trans>
-                ) : (
-                  <Trans k="btn.off">Off</Trans>
-                )}
-              </span>
-            </div>
-          </div>
-          <div className="relative z-10 flex items-center gap-3">
-            <span className="rounded-full bg-black/30 px-3 py-1 text-sm text-amber-100 shadow-inner">
-              {brightnessPct}%
-            </span>
-            {lampOn && status.currentPattern && (
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => { e.stopPropagation(); setPaletteOpen(true); }}
-                className="rounded-full bg-amber-300/25 px-3 py-1 text-sm text-amber-50 shadow-inner underline decoration-amber-100/70 decoration-dotted"
-              >
-                {patternText ? patternText : `Mode ${status.currentPattern}`}
-              </button>
-            )}
-          </div>
-        </motion.button>
+        <LampPowerTile
+          title={<Trans k="title.lamp">Lamp</Trans>}
+          on={lampOn}
+          brightness={brightness ?? 70}
+          onToggle={handleLampToggle}
+          onBrightness={handleBrightness}
+          patternText={lampOn && status.currentPattern ? patternText || `Mode ${status.currentPattern}` : null}
+          onPatternClick={() => setPaletteOpen(true)}
+          glow={energy}
+        />
 
         {/* One unified frame: the preview graph is this whole frame's background (not a
             boxed-in sub-element), with the pattern switcher and the param palette floating

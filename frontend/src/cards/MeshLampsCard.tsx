@@ -1,82 +1,95 @@
 import { useEffect, useRef, useState } from 'react';
-import { Palette, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { SliderRow } from '@/components/ui/slider-row';
+import { LampPowerTile } from '@/components/LampPowerTile';
 import { PatternPalette } from '@/components/PatternPalette';
 import { useConnection } from '@/context/connection';
-import { fallbackNodeLabel, fetchKnownNodes, MeshNode, sendMeshBrightness, sendMeshCommand } from '@/lib/meshProtocol';
+import { patternLabel } from '@/data/patterns';
+import { fallbackNodeLabel, fetchKnownNodes, fmtAddr, MeshNode, sendMeshBrightness, sendMeshCommand } from '@/lib/meshProtocol';
 import { Trans, useI18n } from '@/i18n';
 
-const BRIGHTNESS_SEND_DEBOUNCE_MS = 250;
+const BRIGHTNESS_SEND_INTERVAL_MS = 250;
 
-// One lamp's mini control row: a brightness slider + a pattern picker,
-// talking to that lamp over the mesh ("mesh bri"/"mesh cmd" - see
-// lib/meshProtocol.ts) instead of the normal direct-connection sendCmd. Each
-// row owns its own local pct/pattern state - there is no status readback
-// over mesh (see MeshLampsCard's own comment), so this is what was last
-// sent, not a live echo of that lamp's real state.
-function MeshLampRow({ node, sendCmd }: { node: MeshNode; sendCmd: (cmd: string) => Promise<void> }) {
+type MeshLampState = { on: boolean; brightness: number; pattern: number | null };
+
+// There's no state readback over mesh, so each tile shows what was last sent
+// from here. Kept at module level (keyed by node address) so it survives
+// switching tabs, not just this card's lifetime.
+const lastSent = new Map<number, MeshLampState>();
+
+// One mesh lamp: the same tap-to-toggle / drag-for-brightness tile as the
+// connected lamp, routed over the mesh ("mesh on|off" / "mesh bri" /
+// "mesh cmd ... mode <n>" - see lib/meshProtocol.ts).
+function MeshLampTile({ node, sendCmd }: { node: MeshNode; sendCmd: (cmd: string) => Promise<void> }) {
   const { t } = useI18n();
-  const [pct, setPct] = useState(50);
-  const [patternOpen, setPatternOpen] = useState(false);
-  const [patternIdx, setPatternIdx] = useState<number | null>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const onBrightnessChange = (val: number) => {
-    setPct(val);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      sendMeshBrightness(sendCmd, node.addr, val).catch(() => undefined);
-    }, BRIGHTNESS_SEND_DEBOUNCE_MS);
+  const [state, setStateRaw] = useState<MeshLampState>(
+    () => lastSent.get(node.addr) ?? { on: false, brightness: 50, pattern: null },
+  );
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const setState = (next: MeshLampState) => {
+    lastSent.set(node.addr, next);
+    setStateRaw(next);
   };
 
-  const onPatternPick = (idx: number) => {
-    setPatternIdx(idx);
-    sendMeshCommand(sendCmd, node.addr, `mode ${idx}`).catch(() => undefined);
+  // Throttled brightness: at most one send per interval while dragging, and
+  // the final value always lands (trailing send).
+  const lastSendAt = useRef(0);
+  const trailing = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (trailing.current) clearTimeout(trailing.current);
+  }, []);
+
+  const sendBrightness = (pct: number) => {
+    if (trailing.current) clearTimeout(trailing.current);
+    const send = () => {
+      lastSendAt.current = Date.now();
+      sendMeshBrightness(sendCmd, node.addr, pct).catch((e) => console.warn(e));
+    };
+    const wait = BRIGHTNESS_SEND_INTERVAL_MS - (Date.now() - lastSendAt.current);
+    if (wait <= 0) send();
+    else trailing.current = setTimeout(send, wait);
+  };
+
+  const onToggle = (next: boolean) => {
+    setState({ ...state, on: next });
+    sendCmd(`mesh ${next ? 'on' : 'off'} ${fmtAddr(node.addr)}`).catch((e) => console.warn(e));
+  };
+
+  // A brightness above 0 also switches the receiving lamp on (src/mesh.cpp's
+  // lightness handler), so mirror that here.
+  const onBrightness = (pct: number) => {
+    setState({ ...state, on: true, brightness: pct });
+    sendBrightness(pct);
+  };
+
+  const onPattern = (idx: number) => {
+    setState({ ...state, on: true, pattern: idx });
+    sendMeshCommand(sendCmd, node.addr, `mode ${idx}`).catch((e) => console.warn(e));
   };
 
   return (
-    <div className="space-y-2 rounded-lg border border-border p-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="truncate text-sm font-medium">{node.name || fallbackNodeLabel(node.addr)}</div>
-          <div className="truncate text-xs text-muted">{`0x${node.addr.toString(16)}`}</div>
-        </div>
-        <Button variant="ghost" size="sm" onClick={() => setPatternOpen(true)}>
-          <Palette className="h-4 w-4" />
-          {' '}{patternIdx === null ? t('btn.meshPickPattern', 'Pattern') : `#${patternIdx}`}
-        </Button>
-      </div>
-      <SliderRow
-        valueLabel={`${pct}%`}
-        inputProps={{ min: 0, max: 100, value: pct }}
-        onInputChange={onBrightnessChange}
+    <>
+      <LampPowerTile
+        title={node.name || fallbackNodeLabel(node.addr)}
+        on={state.on}
+        brightness={state.brightness}
+        onToggle={onToggle}
+        onBrightness={onBrightness}
+        patternText={state.pattern === null ? t('btn.meshPickPattern', 'Pattern') : patternLabel(state.pattern)}
+        onPatternClick={() => setPaletteOpen(true)}
       />
-      <PatternPalette
-        open={patternOpen}
-        setOpen={setPatternOpen}
-        multi
-        selected={patternIdx === null ? [] : [patternIdx]}
-        onToggle={(idx) => {
-          onPatternPick(idx);
-          setPatternOpen(false);
-        }}
-      />
-    </div>
+      <PatternPalette open={paletteOpen} setOpen={setPaletteOpen} onSelect={onPattern} />
+    </>
   );
 }
 
-// Duplicates the home screen's pattern+brightness control for every other
-// lamp known to be in this lamp's mesh - lets you control the whole mesh
-// from the one connection instead of walking over to each lamp. Reuses the
-// exact same "known nodes" plumbing MeshProvisioningCard/GestureMappingCard
-// already use (lib/meshProtocol.ts's fetchKnownNodes()).
+// The home screen's lamp control, repeated for every other lamp in this
+// lamp's mesh - control the whole mesh from one connection.
 //
-// Only renders for a Provisioner connection: `knownNodes[]` lives entirely on
-// the self-provisioning Provisioner lamp (src/mesh.cpp) - a lamp that was
-// itself provisioned has no roster of its mesh siblings at all, so showing
-// this card there would just be permanently empty.
+// Only shown on the managing lamp: the list of mesh lamps lives on the lamp
+// that added them (src/mesh.cpp's knownNodes[]); a member has no such list.
+// HomeSection fetches the mesh status group so status.meshRole is known here.
 export function MeshLampsCard() {
   const { status, sendCmd, log } = useConnection();
   const logRef = useRef(log);
@@ -97,9 +110,9 @@ export function MeshLampsCard() {
   };
 
   useEffect(() => {
-    if (status.meshRole === 'provisioner') refresh();
+    if (status.meshRole === 'provisioner' && status.meshNet) refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status.meshRole, status.meshNodeCount]);
+  }, [status.meshRole, status.meshNet, status.meshNodeCount]);
 
   if (status.meshRole !== 'provisioner' || !status.meshNet) return null;
 
@@ -110,8 +123,7 @@ export function MeshLampsCard() {
           <CardTitle><Trans k="title.meshLamps">Other lamps in this mesh</Trans></CardTitle>
           <p className="text-sm text-muted">
             <Trans k="desc.meshLamps">
-              Sends settings to every lamp below, but doesn't show their real current state back - there's no status
-              readback over mesh yet.
+              Shows what you last set here. Changes made on the lamp itself or from another phone don't appear.
             </Trans>
           </p>
         </div>
@@ -122,12 +134,12 @@ export function MeshLampsCard() {
       <CardContent>
         {nodes.length === 0 ? (
           <p className="text-sm text-muted">
-            <Trans k="label.meshLampsEmpty">No other lamps in this mesh yet - add some from the Mesh Network card.</Trans>
+            <Trans k="label.meshLampsEmpty">No other lamps in this mesh yet - add them in Settings under Mesh network.</Trans>
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-3">
             {nodes.map((node) => (
-              <MeshLampRow key={node.addr} node={node} sendCmd={sendCmd} />
+              <MeshLampTile key={node.addr} node={node} sendCmd={sendCmd} />
             ))}
           </div>
         )}

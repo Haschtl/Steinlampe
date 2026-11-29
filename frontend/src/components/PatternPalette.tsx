@@ -23,9 +23,12 @@ type Props = {
   onToggle?: (idx: number) => void;
   /** Appends PROFILE_SLOTS synthetic entries (idx continues past the real pattern count) as their own group. */
   includeProfiles?: boolean;
+  /** Single-select mode: called with the picked pattern instead of sending
+   * `mode <n>` to the connected lamp (e.g. to target a mesh lamp). */
+  onSelect?: (idx: number) => void;
 };
 
-export function PatternPalette({ open, setOpen, multi = false, selected = [], onToggle, includeProfiles = false }: Props) {
+export function PatternPalette({ open, setOpen, multi = false, selected = [], onToggle, includeProfiles = false, onSelect }: Props) {
   const { sendCmd, status } = useConnection();
   const { t } = useI18n();
   const [tick, setTick] = useState(0);
@@ -98,7 +101,8 @@ export function PatternPalette({ open, setOpen, multi = false, selected = [], on
       onToggle?.(idx);
       return;
     }
-    sendCmd(`mode ${idx}`);
+    if (onSelect) onSelect(idx);
+    else sendCmd(`mode ${idx}`);
     setOpen(false);
   };
 
