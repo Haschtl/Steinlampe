@@ -22,6 +22,8 @@
 #include "persistence.h"
 #include <esp_mac.h>
 #include <esp_random.h>
+#include <esp_system.h> // esp_restart() - see meshResetTick()
+#include <nvs.h>        // meshResetIdentity() wipes the mesh stack's NVS namespace
 
 extern "C"
 {
@@ -1066,26 +1068,57 @@ String meshRoleText()
     return F("none");
 }
 
+// Restart pending after meshResetIdentity() - see meshResetTick().
+static uint32_t meshResetRestartDueMs = 0;
+
 String meshResetIdentity()
 {
-    // The official "forget everything, as if factory new" API - clears the
-    // stored mesh/role flag along with every other persisted mesh/* NVS
-    // entry (net/app keys, IV index, dev key, ...), not just our own
-    // meshHasLocalKeys bookkeeping below. Added specifically to recover
-    // from (and test a hypothesis about) a device whose role got stuck -
-    // see memory: mesh-self-provisioning-bugs-and-nrf-export, "role
-    // persistence across reboot" open issue.
-    esp_err_t err = esp_ble_mesh_node_local_reset();
+    // esp_ble_mesh_node_local_reset() (used here before) only resets a
+    // provisioned *Node* - on a Provisioner lamp bt_mesh_node_reset() logs
+    // "Not provisioned" and does nothing, so the stack's persisted role
+    // stayed "Provisioner": after the reboot it came back up as one, the
+    // Node bearer never started, and the lamp never showed up in another
+    // lamp's scan - while this function still reported success and our own
+    // status said role=none. Confirmed on hardware 2026-11-29 (quarzlampe:
+    // no Mesh Provisioning advertising at all after "reset").
+    //
+    // Instead, wipe the stack's whole persisted state (its NVS namespace:
+    // role, keys, IV index, sequence number, node list) and restart, so it
+    // boots exactly like a never-used lamp. Restart is deferred briefly so
+    // this reply still reaches a connected app.
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("mesh_core", NVS_READWRITE, &handle);
+    if (err == ESP_OK)
+    {
+        err = nvs_erase_all(handle);
+        if (err == ESP_OK)
+            err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    else if (err == ESP_ERR_NVS_NOT_FOUND)
+    {
+        err = ESP_OK; // nothing persisted yet - already factory-fresh
+    }
+    if (err != ESP_OK)
+        return String(F("[Mesh] Reset failed: ")) + String(err);
 #if ENABLE_BLE_MESH_PROVISIONER
     meshHasLocalKeys = false;
     memset(meshLocalNetKey, 0, sizeof(meshLocalNetKey));
     memset(meshLocalAppKey, 0, sizeof(meshLocalAppKey));
     knownNodeCount = 0;
     saveSettings();
+    flushSettingsNow();
 #endif
-    if (err != ESP_OK)
-        return String(F("[Mesh] Reset failed: ")) + String(err);
-    return F("[Mesh] Reset to factory-fresh (unprovisioned, no role) - reboot to take full effect");
+    meshResetRestartDueMs = millis() + 1500;
+    if (meshResetRestartDueMs == 0)
+        meshResetRestartDueMs = 1;
+    return F("[Mesh] Reset to factory-fresh (unprovisioned, no role) - restarting");
+}
+
+void meshResetTick()
+{
+    if (meshResetRestartDueMs != 0 && (int32_t)(millis() - meshResetRestartDueMs) >= 0)
+        esp_restart();
 }
 
 #if ENABLE_BLE_MESH_PROVISIONER
@@ -1167,7 +1200,14 @@ void meshProvisionScanStop()
 {
     if (!scanSessionActive)
         return;
-    esp_ble_mesh_provisioner_prov_disable((esp_ble_mesh_prov_bearer_t)ESP_BLE_MESH_PROV_ADV);
+    // Deliberately NOT esp_ble_mesh_provisioner_prov_disable(): with PB-ADV
+    // as the only bearer that disables the Provisioner completely, and
+    // bt_mesh_provisioner_disable() then calls bt_mesh_scan_disable() - this
+    // lamp stopped hearing the mesh at all after every scan session, until
+    // its next reboot. The Provisioner stays enabled from network setup on;
+    // without a UUID match configured it only *reports* unprovisioned
+    // devices (recordDiscovered()), it never provisions one on its own, so
+    // a "session" is just the window the UI collects that list in.
     scanSessionActive = false;
     sendFeedback(F("[Mesh] Scan stopped"));
 }

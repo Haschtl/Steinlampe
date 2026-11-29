@@ -72,6 +72,8 @@ String meshRoleText();
 /// Provisioner role is built in. A reboot is needed for the cleared role to
 /// actually take effect in the mesh stack's own in-memory state.
 String meshResetIdentity();
+// Performs the restart meshResetIdentity() scheduled - call every loop tick.
+void meshResetTick();
 
 #if ENABLE_BLE_MESH_PROVISIONER
 /**

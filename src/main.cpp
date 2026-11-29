@@ -581,6 +581,9 @@ void loop()
 #if ENABLE_BLE_MESH_PROVISIONER
   meshProvisionTick();
 #endif
+#if ENABLE_BLE_MESH
+  meshResetTick();
+#endif
 #if ENABLE_BUTTONS
   updateButtons();
 #endif

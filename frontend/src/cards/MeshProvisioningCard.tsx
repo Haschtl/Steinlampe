@@ -555,16 +555,15 @@ export function MeshProvisioningCard() {
                           <DialogTitle><Trans k="title.meshResetConfirm">Reset this lamp's mesh identity?</Trans></DialogTitle>
                           <DialogDescription>
                             <Trans k="desc.meshResetConfirm">
-                              This clears this lamp's NetKey/AppKey, its role, and its list of known lamps - as if
-                              "mesh network create" had never run. A reboot is needed afterwards for it to fully take
-                              effect. Other lamps already provisioned into this mesh are NOT reset and keep working
-                              with each other; this lamp just stops being their Provisioner (or whatever role it had).
+                              Removes this lamp from its mesh network and forgets its network keys and list of lamps,
+                              as if it had never been set up. The lamp restarts by itself afterwards and can then be
+                              added to a mesh again. Other lamps in the mesh are not affected.
                             </Trans>
                           </DialogDescription>
                         </DialogHeader>
                         {resetDone ? (
                           <p className="text-sm text-emerald-400">
-                            <Trans k="label.meshResetDone">Done - reboot this lamp for it to take full effect.</Trans>
+                            <Trans k="label.meshResetDone">Done - the lamp is restarting.</Trans>
                           </p>
                         ) : (
                           <>
