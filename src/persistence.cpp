@@ -530,6 +530,12 @@ static void saveSettingsNow()
 #endif
     prefs.putString(PREF_KEY_TRUST_BLE, trustGetBleCsv());
     prefs.putString(PREF_KEY_TRUST_BT, trustGetBtCsv());
+    // Was never actually persisted despite setBleName()/setBtName()'s own
+    // comment promising it ("store for next restart either way") - a custom
+    // name set via "name ble/bt <text>" silently reverted to
+    // Settings::BLE_NAME_DEFAULT/BT_NAME_DEFAULT on every reboot/reflash.
+    prefs.putString(PREF_KEY_BLE_NAME, getBleName());
+    prefs.putString(PREF_KEY_BT_NAME, getBtName());
     prefs.putUInt(PREF_KEY_RAMP_MS, rampDurationMs);
     prefs.putUInt(PREF_KEY_RAMP_ON_MS, rampOnDurationMs);
     prefs.putUInt(PREF_KEY_RAMP_OFF_MS, rampOffDurationMs);
@@ -785,6 +791,12 @@ void loadSettings()
 {
     prefs.begin(PREF_NS, false);
     trustSetLists(prefs.getString(PREF_KEY_TRUST_BLE, ""), prefs.getString(PREF_KEY_TRUST_BT, ""));
+    // setBleName()/setBtName() only ever update the in-RAM name + restart
+    // advertising if BLE is already running (neither true yet, this early
+    // in setup()) - restoring here means startBle() picks up the right name
+    // when it builds the initial advertisement a few lines later in main.cpp.
+    setBleName(prefs.getString(PREF_KEY_BLE_NAME, Settings::BLE_NAME_DEFAULT));
+    setBtName(prefs.getString(PREF_KEY_BT_NAME, Settings::BT_NAME_DEFAULT));
     uint16_t b = prefs.getUShort(PREF_KEY_B1000, (uint16_t)(Settings::DEFAULT_BRIGHTNESS * 1000.0f));
     masterBrightness = clamp01(b / 1000.0f);
     uint16_t idx = prefs.getUShort(PREF_KEY_MODE, 0);
@@ -1003,7 +1015,6 @@ void loadSettings()
     customStepMs = prefs.getUInt(PREF_KEY_CUSTOM_MS, Settings::CUSTOM_STEP_MS_DEFAULT);
     if (customStepMs < 100)
         customStepMs = Settings::CUSTOM_STEP_MS_DEFAULT;
-    size_t maxFloats = CUSTOM_MAX;
     size_t readBytes = prefs.getBytesLength(PREF_KEY_CUSTOM);
     if (readBytes > 0 && readBytes <= sizeof(float) * CUSTOM_MAX)
     {
@@ -1153,7 +1164,6 @@ void loadSettings()
 void importConfig(const String &args)
 {
     // Format: key=value whitespace separated (e.g., ramp=400 idle=0 touch_on=8 touch_off=5 presence_ble_en=on)
-    int idx = 0;
     String rest = args;
     rest.trim();
     while (rest.length() > 0)
