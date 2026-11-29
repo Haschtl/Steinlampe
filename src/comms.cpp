@@ -279,9 +279,23 @@ void drainCommandQueue()
       line.reserve(evt.len);
       for (uint16_t i = 0; i < evt.len; i++)
         line += (char)evt.data[i];
+#if ENABLE_BLE_MESH
+      if (evt.replyTo != 0)
+      {
+        meshReplyBegin(evt.replyTo, evt.replyId);
+        handleCommand(line);
+        meshReplyEnd();
+        break;
+      }
+#endif
       handleCommand(line);
       break;
     }
+    case CmdSource::MeshReply:
+#if ENABLE_BLE_MESH
+      meshHandleReplyChunk(evt.replyTo, evt.data, evt.len);
+#endif
+      break;
     case CmdSource::MidiBle:
 #if ENABLE_BLE && ENABLE_BLE_MIDI
       handleMidiMessage(evt.data, evt.len);
@@ -1865,6 +1879,9 @@ void pollCommunications()
  */
 void sendFeedback(const String &line, const bool &force)
 {
+#if ENABLE_BLE_MESH
+  meshReplyCapture(line); // no-op unless answering a mesh "ask"
+#endif
   bool allow = feedbackAllowed();
   if (!allow && !force)
     return;

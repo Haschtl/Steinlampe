@@ -802,13 +802,38 @@ void printIoStructured(const bool &force)
 
 // Added 2026-11-28 - see print.h's own comment on why these three exist:
 // splitting printStatusCore() further once it had grown to 566+ bytes.
+// Compact state for another lamp's mesh tile (asked over the mesh via
+// "mesh ask <addr> status brief") - small enough for one mesh message.
+void printBriefStructured(const bool &force)
+{
+    static String line;
+    static bool reserved = false;
+    if (!reserved)
+    {
+        line.reserve(160); // ~40 fixed + pattern name (short, < 40)
+        reserved = true;
+    }
+    line = F("BRIEF|lamp=");
+    line += (lampEnabled && !lampOffPending) ? F("ON") : F("OFF");
+    line += F("|bri=");
+    line += fmtF(masterBrightness * 100.0f, 1);
+    line += F("|pattern=");
+    line += String(currentPattern + 1);
+    line += F("|pattern_name=");
+    line += PATTERNS[currentPattern].name;
+    sendFeedback(line, force);
+}
+
 void printMeshStatusStructured(const bool &force)
 {
     static String line;
     static bool reserved = false;
     if (!reserved)
     {
-        line.reserve(80);
+        // "MESHSTATUS|mesh_net=1|mesh_nodes=16|mesh_role=provisioner|mesh_id=xxxxxx"
+        // is already ~73 bytes - 80 was too tight (undersized reserve() is
+        // the TLSF-corruption class documented at printStatusCore()).
+        line.reserve(128);
         reserved = true;
     }
     line = F("MESHSTATUS|");

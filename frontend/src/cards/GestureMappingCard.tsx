@@ -5,12 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useConnection } from '@/context/connection';
-import { fallbackNodeLabel, fetchKnownNodes, MeshNode } from '@/lib/meshProtocol';
+import { fallbackNodeLabel, fetchKnownNodes, MESH_ALL_NODES, MeshNode } from '@/lib/meshProtocol';
 import { ActionKind, defaultRow, GestureKind, GestureRow, InputKind, matchesMeshAddr, parseGestureCsv, serializeRow } from '@/lib/gestures';
 import { Trans, useI18n } from '@/i18n';
 
-/** Bluetooth Mesh all-nodes address - every lamp in the mesh, the sender included. */
-const MESH_ALL_NODES = 0xffff;
 
 type InputOption = { value: string; label: string; kind: InputKind; index: number };
 

@@ -292,9 +292,14 @@ esp_ble_mesh_model_t rootModels[] = {
 // - drive other lamps using our own command language, not just generic
 // on/off. No publish needed (receive-only), so nullptr for pub/user_data.
 constexpr uint32_t VENDOR_OP_CMD = ESP_BLE_MESH_MODEL_OP_3(0x01, COMPANY_ID);
+// Ask/reply - see meshAsk(): a command whose output goes back to the sender.
+constexpr uint32_t VENDOR_OP_ASK = ESP_BLE_MESH_MODEL_OP_3(0x02, COMPANY_ID);
+constexpr uint32_t VENDOR_OP_REPLY = ESP_BLE_MESH_MODEL_OP_3(0x03, COMPANY_ID);
 
 esp_ble_mesh_model_op_t vendorOps[] = {
     ESP_BLE_MESH_MODEL_OP(VENDOR_OP_CMD, 0),
+    ESP_BLE_MESH_MODEL_OP(VENDOR_OP_ASK, 0),
+    ESP_BLE_MESH_MODEL_OP(VENDOR_OP_REPLY, 0),
     ESP_BLE_MESH_MODEL_OP_END,
 };
 
@@ -682,14 +687,39 @@ void customModelCallback(esp_ble_mesh_model_cb_event_t event, esp_ble_mesh_model
     // (no route, missing key, ...) arrives here asynchronously.
     if (event == ESP_BLE_MESH_MODEL_SEND_COMP_EVT)
     {
-        if (param->model_send_comp.err_code && param->model_send_comp.opcode == VENDOR_OP_CMD)
+        if (param->model_send_comp.err_code &&
+            (param->model_send_comp.opcode == VENDOR_OP_CMD || param->model_send_comp.opcode == VENDOR_OP_ASK ||
+             param->model_send_comp.opcode == VENDOR_OP_REPLY))
             sendFeedback(String(F("[Mesh] cmd send to 0x")) + String(param->model_send_comp.ctx->addr, HEX) +
                          F(" failed: ") + String(param->model_send_comp.err_code));
         return;
     }
     if (event != ESP_BLE_MESH_MODEL_OPERATION_EVT)
         return;
-    if (param->model_operation.opcode != VENDOR_OP_CMD)
+    const uint32_t op = param->model_operation.opcode;
+    const uint8_t *msg = param->model_operation.msg;
+    const uint16_t len = param->model_operation.length;
+    const uint16_t src = param->model_operation.ctx->addr;
+    if (op == VENDOR_OP_ASK)
+    {
+        // "<id> <command>" - runs on the loop task, output goes back to src.
+        uint16_t sp = 0;
+        while (sp < len && msg[sp] != ' ')
+            ++sp;
+        if (sp == 0 || sp >= len)
+            return;
+        uint8_t id = 0;
+        for (uint16_t i = 0; i < sp; ++i)
+            id = (uint8_t)(id * 10 + (msg[i] - '0'));
+        enqueueMeshAsk(src, id, msg + sp + 1, len - sp - 1);
+        return;
+    }
+    if (op == VENDOR_OP_REPLY)
+    {
+        enqueueMeshReply(src, msg, len);
+        return;
+    }
+    if (op != VENDOR_OP_CMD)
         return;
     enqueueCommandBytes(CmdSource::Mesh, param->model_operation.msg, param->model_operation.length);
 }
@@ -1234,42 +1264,220 @@ void meshSendLightness(uint16_t addr, float percent)
         sendFeedback(String(F("[Mesh] Lightness send to 0x")) + String(addr, HEX) + F(" failed: ") + String(err));
 }
 
-void meshSendCommand(uint16_t addr, const String &text)
+namespace
+{
+// Max text per vendor message: CONFIG_BLE_MESH_TX_SEG_MAX=32 segments x 12
+// bytes = 384, minus the 4-byte TransMIC and 3-byte vendor opcode.
+constexpr size_t MAX_VENDOR_PAYLOAD = 370;
+
+bool sendVendor(uint16_t addr, uint32_t opcode, const String &payload)
 {
     if (vendorModels[0].keys[0] == ESP_BLE_MESH_KEY_UNUSED)
     {
         sendFeedback(F("[Mesh] Vendor Model has no AppKey bound - bind it via nRF Mesh first"));
-        return;
+        return false;
+    }
+    if (payload.length() > MAX_VENDOR_PAYLOAD)
+    {
+        sendFeedback(String(F("[Mesh] message too long (")) + payload.length() + F(" bytes)"));
+        return false;
     }
     // Our vendor model is a server model (no bt_mesh_client_t user data), so
     // esp_ble_mesh_client_model_send_msg() rejects it asynchronously with
     // "Invalid client user data" - the server send is a plain access-layer
     // send to ctx.addr and needs no client state.
-    //
-    // This project's mesh segment config (CONFIG_BLE_MESH_TX_SEG_MSG_COUNT=10,
-    // sdkconfig.defaults) caps a single message at roughly 100 usable bytes
-    // after the 3-byte vendor opcode - every built-in command (mode 7,
-    // quick 3, ...) fits comfortably; truncate defensively rather than let a
-    // caller silently overrun it.
-    constexpr size_t MAX_VENDOR_CMD_LEN = 100;
-    String payload = text;
-    if (payload.length() > MAX_VENDOR_CMD_LEN)
-    {
-        sendFeedback(String(F("[Mesh] cmd too long (")) + payload.length() + F(" bytes) - truncated to ") + MAX_VENDOR_CMD_LEN);
-        payload = payload.substring(0, MAX_VENDOR_CMD_LEN);
-    }
-
     esp_ble_mesh_msg_ctx_t ctx{};
     ctx.net_idx = 0; // single-subnet simplification, same as elsewhere in this file
     ctx.app_idx = vendorModels[0].keys[0];
     ctx.addr = addr;
     ctx.send_ttl = ESP_BLE_MESH_TTL_DEFAULT;
-
-    esp_err_t err = esp_ble_mesh_server_model_send_msg(
-        &vendorModels[0], &ctx, VENDOR_OP_CMD,
-        (uint16_t)payload.length(), (uint8_t *)payload.c_str());
+    esp_err_t err = esp_ble_mesh_server_model_send_msg(&vendorModels[0], &ctx, opcode,
+                                                       (uint16_t)payload.length(), (uint8_t *)payload.c_str());
     if (err != ESP_OK)
-        sendFeedback(String(F("[Mesh] cmd send to 0x")) + String(addr, HEX) + F(" failed: ") + String(err));
+    {
+        sendFeedback(String(F("[Mesh] send to 0x")) + String(addr, HEX) + F(" failed: ") + String(err));
+        return false;
+    }
+    return true;
+}
+
+// ---------- Ask/reply: any command over the mesh, output back to the asker ----------
+// "mesh ask <addr> <command>" sends VENDOR_OP_ASK "<id> <command>". The
+// target runs the command like any other (cmdqueue, replyTo set) while
+// sendFeedback() lines are captured, then sends them back to the asker as
+// VENDOR_OP_REPLY "<id> <i>/<n> <text>" chunks (unicast, so the lower
+// transport acknowledges/retransmits segments). Chunks can arrive out of
+// order, hence the index; the asker reassembles and prints each line as
+// "MESHREPLY|0x<src>|<line>", then "MESHREPLY_END|0x<src>|<id>". Asking the
+// all-nodes address gets one reply per lamp, the asker's own included.
+constexpr size_t REPLY_MAX = 1400;  // captured output per ask
+constexpr size_t REPLY_CHUNK = 340; // + "<id> <i>/<n> " header < MAX_VENDOR_PAYLOAD
+constexpr uint8_t MAX_REPLY_CHUNKS = (REPLY_MAX + 8 + REPLY_CHUNK - 1) / REPLY_CHUNK;
+constexpr uint32_t REPLY_ASSEMBLY_TIMEOUT_MS = 8000;
+
+uint16_t replyTarget = 0; // != 0 only while answering an ask
+uint8_t replyIdCur = 0;
+TaskHandle_t replyTask = nullptr;
+String replyBuf;
+bool replyTruncated = false;
+uint8_t askCounter = 0;
+
+struct ReplyAssembly
+{
+    bool used;
+    uint16_t src;
+    uint8_t id;
+    uint8_t n;
+    uint8_t gotMask;
+    uint32_t startMs;
+    String parts[MAX_REPLY_CHUNKS];
+};
+constexpr uint8_t MAX_REPLY_ASSEMBLIES = 6;
+ReplyAssembly assemblies[MAX_REPLY_ASSEMBLIES];
+
+void emitAssembly(ReplyAssembly &a, bool complete)
+{
+    String prefix = String(F("MESHREPLY|0x")) + String(a.src, HEX) + '|';
+    String all;
+    for (uint8_t i = 0; i < a.n; ++i)
+        all += a.parts[i];
+    int start = 0;
+    while (start < (int)all.length())
+    {
+        int nl = all.indexOf('\n', start);
+        if (nl < 0)
+            nl = all.length();
+        if (nl > start)
+            sendFeedback(prefix + all.substring(start, nl), true);
+        start = nl + 1;
+    }
+    sendFeedback(String(F("MESHREPLY_END|0x")) + String(a.src, HEX) + '|' + String(a.id) +
+                     (complete ? F("") : F("|incomplete")),
+                 true);
+    for (uint8_t i = 0; i < MAX_REPLY_CHUNKS; ++i)
+        a.parts[i] = String();
+    a.used = false;
+}
+
+void replyAssemblyTick()
+{
+    for (auto &a : assemblies)
+        if (a.used && (int32_t)(millis() - a.startMs) >= (int32_t)REPLY_ASSEMBLY_TIMEOUT_MS)
+            emitAssembly(a, false);
+}
+} // namespace
+
+void meshSendCommand(uint16_t addr, const String &text)
+{
+    sendVendor(addr, VENDOR_OP_CMD, text);
+}
+
+bool meshAsk(uint16_t addr, const String &command)
+{
+    if (++askCounter == 0)
+        askCounter = 1;
+    if (!sendVendor(addr, VENDOR_OP_ASK, String(askCounter) + ' ' + command))
+        return false;
+    // The id lets a client match the MESHREPLY_END line(s) to this ask.
+    sendFeedback(String(F("MESHASK|0x")) + String(addr, HEX) + '|' + String(askCounter), true);
+    return true;
+}
+
+void meshReplyBegin(uint16_t replyTo, uint8_t id)
+{
+    static bool reserved = false;
+    if (!reserved)
+    {
+        replyBuf.reserve(REPLY_MAX + 16);
+        reserved = true;
+    }
+    replyBuf = String();
+    replyBuf.reserve(REPLY_MAX + 16);
+    replyTruncated = false;
+    replyIdCur = id;
+    replyTask = xTaskGetCurrentTaskHandle();
+    replyTarget = replyTo;
+}
+
+void meshReplyCapture(const String &line)
+{
+    // Only lines produced by the command being answered - sendFeedback() is
+    // also called from other tasks (BLE/mesh callbacks).
+    if (replyTarget == 0 || xTaskGetCurrentTaskHandle() != replyTask)
+        return;
+    if (replyBuf.length() + line.length() + 1 > REPLY_MAX)
+    {
+        replyTruncated = true;
+        return;
+    }
+    replyBuf += line;
+    replyBuf += '\n';
+}
+
+void meshReplyEnd()
+{
+    uint16_t to = replyTarget;
+    replyTarget = 0; // stop capturing before sending (send errors call sendFeedback)
+    if (to == 0)
+        return;
+    if (replyBuf.isEmpty())
+        replyBuf = F("OK\n"); // so the asker knows the command arrived
+    if (replyTruncated)
+        replyBuf += F("...\n");
+    uint8_t n = (replyBuf.length() + REPLY_CHUNK - 1) / REPLY_CHUNK;
+    if (n > MAX_REPLY_CHUNKS)
+        n = MAX_REPLY_CHUNKS;
+    for (uint8_t i = 0; i < n; ++i)
+    {
+        String payload = String(replyIdCur) + ' ' + String(i + 1) + '/' + String(n) + ' ' +
+                         replyBuf.substring(i * REPLY_CHUNK, (i + 1) * REPLY_CHUNK);
+        sendVendor(to, VENDOR_OP_REPLY, payload);
+    }
+    replyBuf = String();
+}
+
+// One VENDOR_OP_REPLY chunk, already moved to the loop task via cmdqueue.
+void meshHandleReplyChunk(uint16_t src, const uint8_t *data, size_t len)
+{
+    String s;
+    s.reserve(len);
+    for (size_t i = 0; i < len; ++i)
+        s += (char)data[i];
+    int sp1 = s.indexOf(' ');
+    int slash = s.indexOf('/', sp1 + 1);
+    int sp2 = slash > 0 ? s.indexOf(' ', slash + 1) : -1;
+    if (sp1 <= 0 || slash <= 0)
+        return;
+    uint8_t id = (uint8_t)s.substring(0, sp1).toInt();
+    int idx = s.substring(sp1 + 1, slash).toInt();
+    int n = s.substring(slash + 1, sp2 > 0 ? sp2 : s.length()).toInt();
+    if (n < 1 || n > MAX_REPLY_CHUNKS || idx < 1 || idx > n)
+        return;
+    ReplyAssembly *a = nullptr;
+    for (auto &x : assemblies)
+        if (x.used && x.src == src && x.id == id)
+            a = &x;
+    if (!a)
+    {
+        for (auto &x : assemblies)
+            if (!x.used)
+            {
+                a = &x;
+                break;
+            }
+        if (!a)
+            return; // too many replies in flight - drop
+        a->used = true;
+        a->src = src;
+        a->id = id;
+        a->n = n;
+        a->gotMask = 0;
+        a->startMs = millis();
+    }
+    a->parts[idx - 1] = sp2 > 0 ? s.substring(sp2 + 1) : String();
+    a->gotMask |= (uint8_t)(1u << (idx - 1));
+    if (a->gotMask == (uint8_t)((1u << a->n) - 1))
+        emitAssembly(*a, true);
 }
 
 // Our Generic OnOff/Light Lightness Servers are otherwise receive-only (see
@@ -1477,6 +1685,7 @@ void meshProvisionTick()
     if (netSetupStep != NET_SETUP_IDLE && (int32_t)(millis() - netSetupDueMs) >= 0)
         failNetworkSetup(F("timed out waiting for the mesh stack"));
     rosterTick();
+    replyAssemblyTick();
 }
 
 // Count-in-header + one fixed-shape "DEV ..."/"NODE ..." line per item -

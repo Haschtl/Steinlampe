@@ -42,6 +42,16 @@ void meshSendLightness(uint16_t addr, float percent);
  */
 void meshSendCommand(uint16_t addr, const String &text);
 
+/// Ask/reply over the mesh (see mesh.cpp): runs `command` on `addr` (or every
+/// lamp for 0xFFFF) and prints its output here as MESHREPLY|0x<src>|<line>
+/// lines, then MESHREPLY_END|0x<src>|<id>. Prints MESHASK|0x<addr>|<id> first.
+bool meshAsk(uint16_t addr, const String &command);
+/// Answering side, driven by drainCommandQueue()/sendFeedback().
+void meshReplyBegin(uint16_t replyTo, uint8_t id);
+void meshReplyCapture(const String &line);
+void meshReplyEnd();
+void meshHandleReplyChunk(uint16_t src, const uint8_t *data, size_t len);
+
 /**
  * @brief Pushes this lamp's current lampEnabled/masterBrightness into the
  * Generic OnOff Server's and Light Lightness Server's own state, publishing

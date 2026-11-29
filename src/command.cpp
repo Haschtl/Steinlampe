@@ -76,6 +76,7 @@ static void cmd_StatusPresence(const String &line, const String &lower);
 static void cmd_StatusFilters(const String &line, const String &lower);
 static void cmd_StatusIo(const String &line, const String &lower);
 static void cmd_StatusMeshStatus(const String &line, const String &lower);
+static void cmd_StatusBrief(const String &line, const String &lower);
 static void cmd_StatusTimers(const String &line, const String &lower);
 static void cmd_StatusMisc(const String &line, const String &lower);
 static void cmd_Sensors(const String &line, const String &lower);
@@ -164,6 +165,7 @@ static const CommandEntry COMMAND_TABLE[] = {
     {"status filters", CmdMatch::Exact, cmd_StatusFilters},
     {"status io", CmdMatch::Exact, cmd_StatusIo},
     {"status mesh", CmdMatch::Exact, cmd_StatusMeshStatus},
+    {"status brief", CmdMatch::Exact, cmd_StatusBrief},
     {"status timers", CmdMatch::Exact, cmd_StatusTimers},
     {"status misc", CmdMatch::Exact, cmd_StatusMisc},
     {"status", CmdMatch::Exact, cmd_StatusCore},
@@ -486,6 +488,16 @@ static void cmd_Mesh(const String &line, const String &lower)
             }
         }
     }
+    else if (args.startsWith("ask "))
+    {
+        String rest = args.substring(4);
+        rest.trim();
+        int sp = rest.indexOf(' ');
+        if (sp > 0)
+            meshAsk((uint16_t)strtoul(rest.substring(0, sp).c_str(), nullptr, 0), rest.substring(sp + 1));
+        else
+            sendFeedback(F("Usage: mesh ask <addr> <command...>"));
+    }
     else if (args.startsWith("cmd "))
     {
         String rest = args.substring(4);
@@ -509,7 +521,7 @@ static void cmd_Mesh(const String &line, const String &lower)
         sendFeedback(F("Usage: mesh on|off <addr> | mesh bri <addr> <pct>"
 #if ENABLE_BLE_MESH_PROVISIONER
                        " | mesh network create [<net> <app>] | mesh provision scan|stop|list|add|reconfig|remove"
-                       " | mesh nodes | mesh rename <addr> <name> | mesh cmd <addr> <text> | mesh keys | mesh export nrf"
+                       " | mesh nodes | mesh rename <addr> <name> | mesh cmd <addr> <text> | mesh ask <addr> <text> | mesh keys | mesh export nrf"
 #endif
                        ));
     }
@@ -566,6 +578,11 @@ static void cmd_StatusIo(const String &line, const String &lower)
 static void cmd_StatusMeshStatus(const String &line, const String &lower)
 {
     printMeshStatusStructured();
+}
+
+static void cmd_StatusBrief(const String &line, const String &lower)
+{
+    printBriefStructured();
 }
 
 static void cmd_StatusTimers(const String &line, const String &lower)

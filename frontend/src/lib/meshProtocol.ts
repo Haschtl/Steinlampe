@@ -285,3 +285,100 @@ export async function sendMeshBrightness(sendCmd: (cmd: string) => Promise<void>
 export async function sendMeshCommand(sendCmd: (cmd: string) => Promise<void>, addr: number, text: string): Promise<void> {
   await sendCmd(`mesh cmd ${fmtAddr(addr)} ${text}`);
 }
+
+/** Ask/reply over the mesh ("mesh ask", see src/mesh.cpp's meshAsk()): runs
+ * `command` on lamp `addr` - or on every lamp for MESH_ALL_NODES - and
+ * returns each answering lamp's output lines, keyed by its address. For a
+ * single lamp it resolves as soon as that lamp's answer is complete; for all
+ * lamps it collects whatever arrived within `timeoutMs`. Rejects only if the
+ * ask itself couldn't be sent or a single lamp didn't answer. */
+export const MESH_ALL_NODES = 0xffff;
+
+export async function meshAsk(
+  sendCmd: (cmd: string) => Promise<void>,
+  getLog: GetLog,
+  addr: number,
+  command: string,
+  timeoutMs = 5000,
+): Promise<Map<number, string[]>> {
+  const since = getLog().length;
+  await sendCmd(`mesh ask ${fmtAddr(addr)} ${command}`);
+  const askRe = new RegExp(`^MESHASK\\|${fmtAddr(addr)}\\|(\\d+)`, 'i');
+  const id = await pollUntil(() => {
+    const log = getLog();
+    for (let i = since; i < log.length; i++) {
+      const m = log[i].line.match(askRe);
+      if (m) return m[1];
+    }
+    return undefined;
+  }, 2000);
+
+  const collect = (): { replies: Map<number, string[]>; done: Set<number> } => {
+    const log = getLog();
+    const pending = new Map<number, string[]>();
+    const replies = new Map<number, string[]>();
+    const done = new Set<number>();
+    for (let i = since; i < log.length; i++) {
+      const line = log[i].line;
+      const end = line.match(/^MESHREPLY_END\|0x([0-9a-f]+)\|(\d+)/i);
+      if (end) {
+        const src = parseInt(end[1], 16);
+        if (end[2] === id) {
+          replies.set(src, pending.get(src) ?? []);
+          done.add(src);
+        }
+        pending.delete(src);
+        continue;
+      }
+      const r = line.match(/^MESHREPLY\|0x([0-9a-f]+)\|(.*)$/i);
+      if (r) {
+        const src = parseInt(r[1], 16);
+        pending.set(src, [...(pending.get(src) ?? []), r[2]]);
+      }
+    }
+    return { replies, done };
+  };
+
+  if (addr !== MESH_ALL_NODES) {
+    return pollUntil(() => {
+      const { replies, done } = collect();
+      return done.has(addr) ? replies : undefined;
+    }, timeoutMs);
+  }
+  await new Promise((r) => setTimeout(r, timeoutMs));
+  return collect().replies;
+}
+
+export type MeshLampState = { on: boolean; brightness: number; pattern: number; patternName: string };
+
+/** Parses a "BRIEF|lamp=ON|bri=80.0|pattern=57|pattern_name=..." line ("status brief"). */
+export function parseBrief(lines: string[]): MeshLampState | undefined {
+  const line = lines.find((l) => l.startsWith('BRIEF|'));
+  if (!line) return undefined;
+  const kv: Record<string, string> = {};
+  for (const part of line.slice(6).split('|')) {
+    const eq = part.indexOf('=');
+    if (eq > 0) kv[part.slice(0, eq)] = part.slice(eq + 1);
+  }
+  return {
+    on: kv.lamp === 'ON',
+    brightness: Math.round(parseFloat(kv.bri ?? '0')),
+    pattern: parseInt(kv.pattern ?? '0', 10),
+    patternName: kv.pattern_name ?? '',
+  };
+}
+
+/** Real state of every lamp in the mesh, one ask to all lamps. */
+export async function fetchMeshLampStates(
+  sendCmd: (cmd: string) => Promise<void>,
+  getLog: GetLog,
+  timeoutMs = 3500,
+): Promise<Map<number, MeshLampState>> {
+  const replies = await meshAsk(sendCmd, getLog, MESH_ALL_NODES, 'status brief', timeoutMs);
+  const out = new Map<number, MeshLampState>();
+  replies.forEach((lines, src) => {
+    const st = parseBrief(lines);
+    if (st) out.set(src, st);
+  });
+  return out;
+}

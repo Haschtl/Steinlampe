@@ -26,6 +26,7 @@ enum class CmdSource : uint8_t
   Mesh,
   MidiBle,
   Microphone,
+  MeshReply, // a VENDOR_OP_REPLY chunk; replyTo = the replying lamp
 };
 
 /** One queued command, payload heap-allocated by the producer. Ownership
@@ -35,6 +36,11 @@ struct CommandEvent
   CmdSource source;
   uint8_t *data;
   uint16_t len;
+  // Mesh "ask" requests only (else 0): the requesting lamp's address and
+  // request id - the command's output is sent back there (see mesh.cpp's
+  // meshReplyBegin()/meshReplyEnd()).
+  uint16_t replyTo;
+  uint8_t replyId;
 };
 
 /** Create the queue. Call once from setupCommunications(), before anything can enqueue. */
@@ -45,6 +51,10 @@ void enqueueCommandLine(CmdSource source, const String &line);
 
 /** Enqueue a raw byte payload (MIDI sources). Copies `len` bytes starting at `data`. */
 void enqueueCommandBytes(CmdSource source, const uint8_t *data, size_t len);
+
+/// A command from another mesh lamp that wants the output back.
+void enqueueMeshAsk(uint16_t replyTo, uint8_t replyId, const uint8_t *data, size_t len);
+void enqueueMeshReply(uint16_t src, const uint8_t *data, size_t len);
 
 /** Pop one queued event, non-blocking. Caller owns `out.data` afterwards (delete[] it). */
 bool popCommandEvent(CommandEvent &out);

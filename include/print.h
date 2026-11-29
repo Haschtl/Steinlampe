@@ -65,6 +65,7 @@ void printIoStructured(const bool &force=false);
 // status fetch) - see memory: status protocol redesign, and its own
 // follow-up note on this exact regrowth.
 void printMeshStatusStructured(const bool &force=false);
+void printBriefStructured(const bool &force=false);
 void printTimersStructured(const bool &force=false);
 void printMiscStructured(const bool &force=false);
 
