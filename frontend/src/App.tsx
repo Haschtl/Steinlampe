@@ -2,7 +2,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Bluetooth, Copy, Filter, HelpCircle, Home, Loader2, LogOut, Radio, Send, Settings, Trash2, Wand2, Wrench, Zap, Sliders } from 'lucide-react';
+import { Bluetooth, Copy, Filter, HelpCircle, Home, Loader2, LogOut, Radio, Send, Settings, Trash2, Wand2, Wrench, Sliders } from 'lucide-react';
 import { X } from 'lucide-react';
 import { ToastContainer, toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -27,7 +27,6 @@ export function RootLayout() {
     filterParsed,
     setFilterParsed,
     connectBle,
-    connectSerial,
     connectKnownBleDevice,
     knownDevices,
     autoReconnectState,
@@ -217,7 +216,7 @@ export function RootLayout() {
                     ))}
                   </div>
                 )}
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3">
                   <Button
                     size="md"
                     variant="primary"
@@ -228,16 +227,6 @@ export function RootLayout() {
                     }}
                   >
                     <Bluetooth className="mr-2 h-6 w-6" /> BLE verbinden
-                  </Button>
-                  <Button
-                    size="md"
-                    className="h-16 text-base"
-                    onClick={() => {
-                      setShowConnectOverlay(false);
-                      connectSerial();
-                    }}
-                  >
-                    <Zap className="mr-2 h-6 w-6" /> BT/Serial verbinden
                   </Button>
                 </div>
                 <div className="mt-6 text-center">
