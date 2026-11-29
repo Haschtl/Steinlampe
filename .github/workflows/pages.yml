@@ -13,6 +13,8 @@ on:
       - 'partitions/**'
       - 'platformio.ini'
       - 'sdkconfig.defaults'
+      - 'sdkconfig.defaults.*'
+      - 'scripts/patch_*.py'
       - 'frontend/**'
       - 'scripts/copy-firmware.mjs'
       - 'pnpm-lock.yaml'

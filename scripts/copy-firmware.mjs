@@ -53,10 +53,14 @@ const manifestPath = join(otaDir, 'manifest.json');
 // if platformio.ini's base env is ever renamed.
 const BASE_ENV = 'upesy_wroom';
 
+// Envs named `*_dev` are development/feasibility builds (e.g. c6_zigbee_dev: no such lamp
+// exists yet) - never offered as an OTA update. CI still compile-checks them (ci.yml).
+const isDevEnv = (name) => name.endsWith('_dev');
+
 function discoverRealEnvs() {
   const ini = readFileSync(platformioIniPath, 'utf8');
   const allEnvs = [...ini.matchAll(/^\[env:([^\]]+)\]/gm)].map((m) => m[1]);
-  const real = allEnvs.filter((name) => name !== BASE_ENV);
+  const real = allEnvs.filter((name) => name !== BASE_ENV && !isDevEnv(name));
   if (real.length === 0) {
     throw new Error(`No real envs found besides the base "${BASE_ENV}" in ${platformioIniPath}`);
   }

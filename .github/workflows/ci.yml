@@ -10,6 +10,9 @@ on:
       - 'partitions/**'
       - 'platformio.ini'
       - 'sdkconfig.defaults'
+      - 'sdkconfig.defaults.*'
+      # pre: scripts that patch the ESP-IDF framework during every build
+      - 'scripts/patch_*.py'
       - '.github/workflows/ci.yml'
   pull_request:
     branches: [ main ]
@@ -20,6 +23,8 @@ on:
       - 'partitions/**'
       - 'platformio.ini'
       - 'sdkconfig.defaults'
+      - 'sdkconfig.defaults.*'
+      - 'scripts/patch_*.py'
       - '.github/workflows/ci.yml'
 
 jobs:
@@ -89,3 +94,8 @@ jobs:
         with:
           name: firmware-on_air
           path: .pio/build/on_air/firmware.bin
+
+      # Development env (no such lamp exists yet) - compile check only, no
+      # artifact, and copy-firmware.mjs keeps *_dev envs out of the OTA bundle.
+      - name: Build (c6_zigbee_dev, compile check)
+        run: pio run -e c6_zigbee_dev
