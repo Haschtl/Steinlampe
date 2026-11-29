@@ -55,14 +55,6 @@ extern "C" void ble_store_config_init(void);
 // not declared in any public esp_ble_mesh header, same situation as
 // ble_store_config_init() above.
 extern "C" void bt_mesh_gatts_svcs_add(void);
-// Mesh's own internal scan control (esp_ble_mesh/core/scan.h/.c) - not part
-// of the public esp_ble_mesh_* API, but external linkage (not static), same
-// situation as bt_mesh_gatts_svcs_add() above. Used to pause Mesh's
-// continuous background scanning for the brief window a fresh BLE pairing
-// handshake is in flight - see bleGapPairingWindowBegin()/End()'s own
-// comment for why.
-extern "C" int bt_mesh_scan_enable(void);
-extern "C" int bt_mesh_scan_disable(void);
 #endif
 
 /**
@@ -1166,49 +1158,6 @@ static void startBleAdvertising()
   ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &advParams, bleGapEvent, NULL);
 }
 
-#if ENABLE_BLE_MESH
-// Mesh continuously scans in the background (needed for relaying/receiving
-// mesh traffic at all) - on this project's single-radio classic ESP32, that
-// scanning competes for airtime with an already-connected link's own
-// connection events. Confirmed on real hardware (2026-11-29): a fresh LE
-// Secure Connections pairing handshake (public key exchange + confirm +
-// DHKey check, several back-and-forth PDUs with tight timing) failed with
-// "DHKey Check Failed" (BLE_HS_SM_US_ERR(11), status=1035) specifically on
-// a Mesh-enabled lamp, intermittently - exactly the kind of corruption
-// radio contention during that handshake would cause. Pausing Mesh's scan
-// for the brief window a pairing handshake is actually in flight (connect
-// -> encryption resolved, typically well under a second) removes that
-// contention without meaningfully affecting Mesh operation, which already
-// tolerates brief scan gaps by design (mesh messages get relayed with their
-// own built-in redundancy/retries).
-//
-// Tracked per-connHandle rather than a plain counter: BLE_MAX_CONCURRENT_CLIENTS
-// allows more than one simultaneous connection, so two devices pairing at
-// once must not let the first one's resolution re-enable scanning while the
-// second still needs it paused - and a link that drops *during* pairing
-// (before ENC_CHANGE ever fires) must still close its own window on
-// disconnect, without that DISCONNECT accidentally closing some *other*
-// still-open connection's window too.
-static std::vector<uint16_t> blePairingWindowHandles;
-
-static void bleGapPairingWindowBegin(uint16_t connHandle)
-{
-  if (blePairingWindowHandles.empty())
-    bt_mesh_scan_disable();
-  blePairingWindowHandles.push_back(connHandle);
-}
-
-static void bleGapPairingWindowEnd(uint16_t connHandle)
-{
-  auto it = std::find(blePairingWindowHandles.begin(), blePairingWindowHandles.end(), connHandle);
-  if (it == blePairingWindowHandles.end())
-    return;
-  blePairingWindowHandles.erase(it);
-  if (blePairingWindowHandles.empty())
-    bt_mesh_scan_enable();
-}
-#endif
-
 static int bleGapEvent(struct ble_gap_event *event, void *arg)
 {
   (void)arg;
@@ -1231,9 +1180,6 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
         Serial.print(F("[BLE] Verbindung (ungesichert): "));
         Serial.println(addr);
       }
-#if ENABLE_BLE_MESH
-      bleGapPairingWindowBegin(event->connect.conn_handle);
-#endif
       int secRc = ble_gap_security_initiate(event->connect.conn_handle);
       if (secRc != 0)
       {
@@ -1242,9 +1188,6 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
           Serial.print(F("[BLE] Security-Request fehlgeschlagen, rc="));
           Serial.println(secRc);
         }
-#if ENABLE_BLE_MESH
-        bleGapPairingWindowEnd(event->connect.conn_handle);
-#endif
         ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
       }
     }
@@ -1261,12 +1204,6 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
   case BLE_GAP_EVENT_DISCONNECT:
   {
     uint16_t connHandle = event->disconnect.conn.conn_handle;
-#if ENABLE_BLE_MESH
-    // Safety net for a link that drops *during* pairing, before ENC_CHANGE
-    // ever fires to close its window the normal way - a no-op (not found)
-    // for every other disconnect.
-    bleGapPairingWindowEnd(connHandle);
-#endif
     auto it = std::find(bleConnHandles.begin(), bleConnHandles.end(), connHandle);
     if (it != bleConnHandles.end())
       bleConnHandles.erase(it);
@@ -1305,12 +1242,6 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
     // callback at all, since mesh's own gap_event_cb owns it instead; see
     // authorizeBleConn()'s comment for how that path gets covered.
     uint16_t connHandle = event->enc_change.conn_handle;
-#if ENABLE_BLE_MESH
-    // Pairing has now run its course (success or failure either way) -
-    // see bleGapPairingWindowBegin()'s own comment for why Mesh's scan was
-    // paused for this window in the first place.
-    bleGapPairingWindowEnd(connHandle);
-#endif
     if (event->enc_change.status != 0)
     {
       if (feedbackAllowed())
