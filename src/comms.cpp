@@ -645,9 +645,34 @@ static void queueBleNotification(const String &line)
   xSemaphoreGive(bleNotifyMutex);
 }
 
+// Notification/indication targets are only links that are already
+// encrypted. Everything sendFeedback() emits (status, trust list, ...) goes
+// out through flushBleNotification(), and bleConnHandles is registered at
+// BLE_GAP_EVENT_CONNECT - so before this check, a peer that never paired at
+// all received all of it, and a peer mid-pairing got ATT indications
+// interleaved with its SMP handshake (seen on hardware 2026-11-29: a
+// HEARTBEAT indicate between Pairing Random and DHKey Check).
+// bleConnHandles itself deliberately keeps tracking every live link,
+// encrypted or not: the advertising backstop in pollCommunications() uses
+// it as its "is anyone connected (possibly still pairing)?" guard.
+static bool bleLinkEncrypted(uint16_t connHandle)
+{
+  struct ble_gap_conn_desc desc;
+  return ble_gap_conn_find(connHandle, &desc) == 0 && desc.sec_state.encrypted;
+}
+
 static void flushBleNotification()
 {
-  if (!bleClientConnected || !bleStatusCharHandle)
+  bool anyEncrypted = false;
+  for (uint16_t connHandle : bleConnHandles)
+  {
+    if (bleLinkEncrypted(connHandle))
+    {
+      anyEncrypted = true;
+      break;
+    }
+  }
+  if (!bleClientConnected || !bleStatusCharHandle || !anyEncrypted)
   {
     bleNotifyCurrent = "";
     bleNotifyOffset = 0;
@@ -696,6 +721,8 @@ static void flushBleNotification()
     chunkSize = 514;
     for (uint16_t connHandle : bleConnHandles)
     {
+      if (!bleLinkEncrypted(connHandle))
+        continue;
       uint16_t mtu = ble_att_mtu(connHandle);
       size_t peerChunkSize = mtu > 3 ? (size_t)mtu - 3 : 20;
       if (peerChunkSize < chunkSize)
@@ -719,6 +746,8 @@ static void flushBleNotification()
   uint8_t sentCount = 0;
   for (uint16_t connHandle : bleConnHandles)
   {
+    if (!bleLinkEncrypted(connHandle))
+      continue;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, length);
     if (om && ble_gatts_indicate_custom(connHandle, bleStatusCharHandle, om) == 0)
       sentCount++;
