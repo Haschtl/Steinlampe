@@ -56,7 +56,11 @@ extern "C"
 uint8_t meshLocalNetKey[16] = {0};
 uint8_t meshLocalAppKey[16] = {0};
 bool meshHasLocalKeys = false;
+// Set once meshSetup() enabled the Node provisioning bearer this boot (a
+// lamp without its own network identity) - see the SET_PRIMARY_ELEM_ADDR
+// step for why releasing it unconditionally broke restore.
 #endif
+bool meshNodeBearerEnabled = false;
 
 namespace
 {
@@ -411,6 +415,22 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
                 failNetworkSetup(String(F("set address rc=")) + String(param->provisioner_set_primary_elem_addr_comp.err_code));
                 break;
             }
+            // Only release the Node bearer if this boot actually enabled it.
+            // bt_mesh_prov_disable() also erases the stored "mesh/role" from
+            // NVS, and provisioner_prov_enable() only re-stores it when the
+            // in-RAM role is NONE - on a lamp already restored as
+            // Provisioner it isn't, so running this on every boot left the
+            // role erased: every second boot restored nothing (no keys, no
+            // node table/device keys, no sequence number - members then
+            // dropped our messages as replays), the boot after that
+            // restored everything again.
+            if (!meshNodeBearerEnabled)
+            {
+                netSetupStep = NET_SETUP_AWAIT_PROV_ENABLE;
+                netSetupDueMs = millis() + NET_SETUP_STEP_TIMEOUT_MS;
+                esp_ble_mesh_provisioner_prov_enable((esp_ble_mesh_prov_bearer_t)ESP_BLE_MESH_PROV_ADV);
+                break;
+            }
             netSetupStep = NET_SETUP_AWAIT_NODE_DISABLE;
             netSetupDueMs = millis() + NET_SETUP_STEP_TIMEOUT_MS;
             esp_ble_mesh_node_prov_disable((esp_ble_mesh_prov_bearer_t)(ESP_BLE_MESH_PROV_ADV | ESP_BLE_MESH_PROV_GATT));
@@ -430,6 +450,7 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
                 failNetworkSetup(String(F("release Node role rc=")) + String(param->node_prov_disable_comp.err_code));
                 break;
             }
+            meshNodeBearerEnabled = false;
             netSetupStep = NET_SETUP_AWAIT_PROV_ENABLE;
             netSetupDueMs = millis() + NET_SETUP_STEP_TIMEOUT_MS;
             esp_ble_mesh_provisioner_prov_enable((esp_ble_mesh_prov_bearer_t)ESP_BLE_MESH_PROV_ADV);
@@ -896,7 +917,7 @@ void onConfigStepResult(uint32_t opcode, bool success)
 {
     if (!success)
     {
-        failProvisioning(String(F("opcode 0x")) + String(opcode, HEX) + F(" no response"));
+        failProvisioning(String(F("step ")) + String((int)provStep) + F(" (opcode 0x") + String(opcode, HEX) + F(") no response"));
         return;
     }
     switch (provStep)
@@ -956,7 +977,16 @@ void configClientCallback(esp_ble_mesh_cfg_client_cb_event_t event, esp_ble_mesh
         return;
     uint32_t opcode = param->params->opcode;
     if (event == ESP_BLE_MESH_CFG_CLIENT_SET_STATE_EVT)
+    {
+        // Status byte of the node's reply (0 = success; e.g. 0x02 = Invalid
+        // Model) - logged, not acted on, so a re-run over already-configured
+        // state still completes.
+        uint8_t st = opcode == ESP_BLE_MESH_MODEL_OP_MODEL_APP_BIND ? param->status_cb.model_app_status.status
+                     : opcode == ESP_BLE_MESH_MODEL_OP_APP_KEY_ADD  ? param->status_cb.appkey_status.status
+                                                                     : 0;
+        ESP_LOGI(TAG, "config step %d op 0x%04lx -> status 0x%02x", (int)provStep, (unsigned long)opcode, st);
         onConfigStepResult(opcode, true);
+    }
     else if (event == ESP_BLE_MESH_CFG_CLIENT_TIMEOUT_EVT)
         onConfigStepResult(opcode, false);
 }
@@ -1056,6 +1086,7 @@ void meshSetup()
         ESP_LOGE(TAG, "esp_ble_mesh_node_prov_enable failed: %d", err);
         return;
     }
+    meshNodeBearerEnabled = true;
     Serial.println(F("[Mesh] Provisioning aktiv."));
 }
 
@@ -1484,12 +1515,35 @@ String meshKnownNodesText()
     String out = String(F("[Mesh] Known nodes (")) + String(knownNodeCount) + F("):");
     for (uint8_t i = 0; i < knownNodeCount; ++i)
     {
+        // Entries whose ID was dropped as stale (see meshSetKnownNodesFromCsv())
+        // get it back from the stack's own node table, which keeps the full UUID.
+        if (knownNodes[i].uuidShort == 0)
+            if (const esp_ble_mesh_node_t *sn = esp_ble_mesh_provisioner_get_node_with_addr(knownNodes[i].addr))
+                knownNodes[i].uuidShort = uuidShortOf(sn->dev_uuid);
         out += F("\n  NODE addr=0x");
         out += String(knownNodes[i].addr, HEX);
         out += F(" uuid=");
         out += shortIdHex(knownNodes[i].uuidShort);
         out += F(" name=");
         out += knownNodes[i].name;
+    }
+    // The stack's own provisioned-node table (holds each node's device key,
+    // needed to configure it - e.g. "mesh provision reconfig"). Normally the
+    // same addresses as above; a lamp listed above but missing here can
+    // still be controlled, just no longer configured. Not "NODE" lines, so
+    // the frontend's parser ignores them.
+    const esp_ble_mesh_node_t **table = esp_ble_mesh_provisioner_get_node_table_entry();
+    out += F("\n  Mesh stack nodes (");
+    out += String(esp_ble_mesh_provisioner_get_prov_node_count());
+    out += F("):");
+    for (int i = 0; table && i < CONFIG_BLE_MESH_MAX_PROV_NODES; ++i)
+    {
+        if (!table[i])
+            continue;
+        out += F("\n  STACK addr=0x");
+        out += String(table[i]->unicast_addr, HEX);
+        out += F(" uuid=");
+        out += shortIdHex(uuidShortOf(table[i]->dev_uuid));
     }
     return out;
 }
