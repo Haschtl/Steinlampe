@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Download, Loader2, Pencil, PlusCircle, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, Loader2, Pencil, PlusCircle, RefreshCw, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -14,7 +14,6 @@ import {
   forgetNode,
   MeshDiscovered,
   MeshNode,
-  parseNrfImport,
   provisionDevice,
   renameNode,
   resetMeshIdentity,
@@ -63,32 +62,6 @@ function MeshRoleBadge({ role }: { role: DeviceStatus['meshRole'] }) {
   );
 }
 
-// A plain file-picker button, not a drop zone - mesh JSON imports are rare
-// enough that a dedicated drag target would be more chrome than it's worth.
-// `id` just keeps each call site's <input> distinct in the DOM (the "no
-// network yet" and "Advanced" sections never render at the same time, but
-// there's no reason to rely on that not changing later).
-function ImportNrfButton({ id, onImport }: { id: string; onImport: (file: File) => void }) {
-  const { t } = useI18n();
-  return (
-    <label className="inline-flex cursor-pointer items-center gap-1 text-xs text-muted hover:text-text">
-      <input
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        id={id}
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.target.value = '';
-          if (file) onImport(file);
-        }}
-      />
-      <Upload className="h-3.5 w-3.5" />
-      {t('btn.meshImportNrf', 'Import nRF Mesh JSON')}
-    </label>
-  );
-}
-
 // Real device-management UI on top of the self-provisioning firmware
 // feature (src/mesh.cpp) - lamps by friendly name, scan results as clickable
 // rows, inline progress - instead of the raw hex-address/numbered-index
@@ -103,8 +76,6 @@ export function MeshProvisioningCard() {
   logRef.current = log;
   const getLog = () => logRef.current;
 
-  const [netKeyInput, setNetKeyInput] = useState('');
-  const [appKeyInput, setAppKeyInput] = useState('');
   const [networkBusy, setNetworkBusy] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -161,35 +132,16 @@ export function MeshProvisioningCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanning]);
 
-  const createOrJoin = async () => {
+  const createNetwork = async () => {
     setNetworkBusy(true);
     setNetworkError(null);
     try {
-      await createOrJoinNetwork(sendCmd, getLog, netKeyInput || undefined, appKeyInput || undefined);
-      setNetKeyInput('');
-      setAppKeyInput('');
+      await createOrJoinNetwork(sendCmd, getLog);
       await refreshNodes();
     } catch (e) {
       setNetworkError(e instanceof Error ? e.message : String(e));
     } finally {
       setNetworkBusy(false);
-    }
-  };
-
-  // Just fills the two fields below from an nRF Mesh JSON file (this lamp's
-  // own export, or a real nRF Mesh app export) - same as pasting the hex by
-  // hand, still requires the explicit Create/Join click below. Never
-  // auto-joins on its own: the file could be stale, wrong, or (for a real
-  // nRF Mesh export) contain a network this lamp has no business joining
-  // without the user actually looking at what got picked up first.
-  const importNrfFile = async (file: File) => {
-    setNetworkError(null);
-    try {
-      const { netKeyHex, appKeyHex } = parseNrfImport(await file.text());
-      setNetKeyInput(netKeyHex);
-      setAppKeyInput(appKeyHex);
-    } catch (e) {
-      setNetworkError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -327,38 +279,43 @@ export function MeshProvisioningCard() {
             </p>
           </div>
         ) : !status.meshNet ? (
-          <div className="space-y-2 rounded-lg border border-border p-3">
-            <div className="text-sm font-medium"><Trans k="label.meshNotSetUp">No mesh network yet</Trans></div>
-            <p className="text-xs text-muted">
-              <Trans k="desc.meshNetworkHint">
-                First lamp: leave both fields blank to create a fresh network. Every other lamp: paste the same two
-                hex values the first lamp's own feedback printed.
-              </Trans>
-            </p>
-            <div className="flex flex-wrap items-end gap-2">
-              <Input
-                placeholder={t('label.meshNetKey', 'NetKey (32 hex, blank = generate)')}
-                className="w-64"
-                value={netKeyInput}
-                onChange={(e) => setNetKeyInput(e.target.value)}
-              />
-              <Input
-                placeholder={t('label.meshAppKey', 'AppKey (32 hex, blank = generate)')}
-                className="w-64"
-                value={appKeyInput}
-                onChange={(e) => setAppKeyInput(e.target.value)}
-              />
-              <Button variant="primary" disabled={networkBusy} onClick={createOrJoin}>
-                {networkBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                {netKeyInput && appKeyInput ? (
-                  <Trans k="btn.meshJoin">Join</Trans>
-                ) : (
-                  <Trans k="btn.meshCreate">Create network</Trans>
-                )}
-              </Button>
-              <ImportNrfButton id="mesh-import-nrf-empty" onImport={importNrfFile} />
+          // No mesh yet. Joining an existing mesh always goes through the
+          // lamp that manages it ("Find a new lamp" -> "Add to mesh" there):
+          // this lamp already announces itself as ready to be added the
+          // moment it has no mesh role, so there's nothing to press here for
+          // that - just tell the user where to go, and which entry in that
+          // list is this lamp. (A "join with the network keys/nRF JSON" path
+          // used to live here; it made the lamp a second manager with a
+          // clashing mesh address instead of a member, so it was removed.)
+          <div className="space-y-3">
+            <div className="space-y-1 rounded-lg border border-border p-3">
+              <div className="text-sm font-medium"><Trans k="label.meshJoinExisting">Add to an existing mesh</Trans></div>
+              <p className="text-xs text-muted">
+                <Trans k="desc.meshJoinExisting">
+                  This lamp is ready to be added. Connect to the lamp that manages your mesh, tap "Find a new lamp"
+                  there and add this one.
+                </Trans>
+              </p>
+              {status.meshId ? (
+                <p className="text-xs text-muted">
+                  {t('desc.meshJoinListedAs', 'It shows up in that list as')}{' '}
+                  <span className="font-mono text-text">ID {status.meshId}</span>
+                </p>
+              ) : null}
             </div>
-            {networkError ? <p className="text-xs text-red-400">{networkError}</p> : null}
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <div className="text-sm font-medium"><Trans k="label.meshCreateNew">Start a new mesh</Trans></div>
+              <p className="text-xs text-muted">
+                <Trans k="desc.meshCreateNew">
+                  Only for your first lamp: it becomes the one that adds and manages all the others.
+                </Trans>
+              </p>
+              <Button variant="primary" disabled={networkBusy} onClick={createNetwork}>
+                {networkBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                <Trans k="btn.meshCreate">Create network</Trans>
+              </Button>
+              {networkError ? <p className="text-xs text-red-400">{networkError}</p> : null}
+            </div>
           </div>
         ) : (
           <>
@@ -475,7 +432,7 @@ export function MeshProvisioningCard() {
                         ))}
                       </div>
                       <div className="flex-1 min-w-0 truncate text-sm text-muted">
-                        {isBusy ? provisioning!.progress : `uuid ${dev.uuidShort}`}
+                        {isBusy ? provisioning!.progress : `ID ${dev.uuidShort}`}
                       </div>
                       <Button size="sm" disabled={!!provisioning} onClick={() => addToMesh(dev)}>
                         {isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlusCircle className="h-4 w-4" />}
@@ -497,32 +454,7 @@ export function MeshProvisioningCard() {
               </button>
               {showAdvanced ? (
                 <div className="mt-2 space-y-2 rounded-lg border border-border p-3">
-                  <p className="text-xs text-muted">
-                    <Trans k="desc.meshAdvancedJoin">
-                      To let another lamp provision too, run the same network identity on it below.
-                    </Trans>
-                  </p>
-                  <div className="flex flex-wrap items-end gap-2">
-                    <Input
-                      placeholder={t('label.meshNetKey', 'NetKey (32 hex, blank = generate)')}
-                      className="w-64"
-                      value={netKeyInput}
-                      onChange={(e) => setNetKeyInput(e.target.value)}
-                    />
-                    <Input
-                      placeholder={t('label.meshAppKey', 'AppKey (32 hex, blank = generate)')}
-                      className="w-64"
-                      value={appKeyInput}
-                      onChange={(e) => setAppKeyInput(e.target.value)}
-                    />
-                    <Button disabled={networkBusy} onClick={createOrJoin}>
-                      <Trans k="btn.meshCreate">Create / Join</Trans>
-                    </Button>
-                    <ImportNrfButton id="mesh-import-nrf-advanced" onImport={importNrfFile} />
-                  </div>
-                  {networkError ? <p className="text-xs text-red-400">{networkError}</p> : null}
-
-                  <div className="border-t border-border pt-2 space-y-2">
+                  <div className="space-y-2">
                     <p className="text-xs text-muted">
                       <Trans k="desc.meshExportNrf">
                         Export this network (keys + known lamps) as an nRF Mesh file - for apps/integrations that can

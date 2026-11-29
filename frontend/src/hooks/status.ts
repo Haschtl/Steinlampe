@@ -161,6 +161,9 @@ export type DeviceStatus = {
   meshNodeCount?: number;
   /** 'provisioner' | 'node' | 'none' - see src/mesh.cpp's meshRoleText(). */
   meshRole?: 'provisioner' | 'node' | 'none';
+  /** This lamp's display ID (last 3 MAC bytes) - how other lamps' mesh scan
+   * lists show it. See src/mesh.cpp's meshShortIdText(). */
+  meshId?: string;
   rampOnMs?: number;
   rampOffMs?: number;
   rampOnEase?: string;
@@ -655,6 +658,7 @@ export function parseStatusLine(line: string, setStatus: Dispatch<SetStateAction
         kv.mesh_role === 'provisioner' || kv.mesh_role === 'node' || kv.mesh_role === 'none'
           ? kv.mesh_role
           : s.meshRole,
+      meshId: kv.mesh_id && kv.mesh_id !== 'N/A' ? kv.mesh_id : s.meshId,
       lastStatusAt: Date.now(),
     }));
     return true;

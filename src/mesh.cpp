@@ -759,9 +759,20 @@ struct KnownNode
 KnownNode knownNodes[MAX_KNOWN_NODES];
 uint8_t knownNodeCount = 0;
 
+// Display ID of a lamp: the last three bytes of its MAC (devUuid is
+// 0xDD + the 6-byte MAC, see meshSetup()). The first four UUID bytes used
+// before were 0xDD + the manufacturer prefix - identical for every lamp,
+// so the scan list showed the same "uuid dd3c6105" for all of them.
 uint32_t uuidShortOf(const uint8_t uuid[16])
 {
-    return ((uint32_t)uuid[0] << 24) | ((uint32_t)uuid[1] << 16) | ((uint32_t)uuid[2] << 8) | uuid[3];
+    return ((uint32_t)uuid[4] << 16) | ((uint32_t)uuid[5] << 8) | uuid[6];
+}
+
+String shortIdHex(uint32_t id)
+{
+    char buf[7];
+    snprintf(buf, sizeof(buf), "%06lx", (unsigned long)(id & 0xFFFFFF));
+    return String(buf);
 }
 
 void addKnownNode(uint16_t addr, const uint8_t uuid[16])
@@ -1158,6 +1169,15 @@ void meshPublishLocalState()
     }
 }
 
+String meshShortIdText()
+{
+    // Same derivation as uuidShortOf() (provisioner-only helper): last 3
+    // bytes of the MAC part of devUuid.
+    char buf[7];
+    snprintf(buf, sizeof(buf), "%02x%02x%02x", devUuid[4], devUuid[5], devUuid[6]);
+    return String(buf);
+}
+
 String meshRoleText()
 {
     if (!meshInitDone)
@@ -1343,7 +1363,7 @@ String meshProvisionListText()
         out += F("\n  DEV idx=");
         out += String(i + 1);
         out += F(" uuid=");
-        out += String(uuidShortOf(discovered[i].uuid), HEX);
+        out += shortIdHex(uuidShortOf(discovered[i].uuid));
         out += F(" rssi=");
         out += String(discovered[i].rssi);
     }
@@ -1458,7 +1478,7 @@ String meshKnownNodesText()
         out += F("\n  NODE addr=0x");
         out += String(knownNodes[i].addr, HEX);
         out += F(" uuid=");
-        out += String(knownNodes[i].uuidShort, HEX);
+        out += shortIdHex(knownNodes[i].uuidShort);
         out += F(" name=");
         out += knownNodes[i].name;
     }
@@ -1479,7 +1499,7 @@ String meshKnownNodesCsv()
             out += ';';
         out += String(knownNodes[i].addr, HEX);
         out += ':';
-        out += String(knownNodes[i].uuidShort, HEX);
+        out += shortIdHex(knownNodes[i].uuidShort);
         out += ':';
         out += knownNodes[i].name;
     }

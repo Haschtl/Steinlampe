@@ -63,6 +63,9 @@ void meshPublishLocalState();
 /// build can still become a "node". Exposed on STATUS| as mesh_role= for the
 /// frontend's per-lamp role display - see memory: mesh role status UI.
 String meshRoleText();
+// This lamp's display ID (last 3 MAC bytes, hex) - the same ID other lamps'
+// scan lists show for it, so a user can tell which entry is which.
+String meshShortIdText();
 
 /// Resets this lamp's mesh identity back to factory-fresh - no role, no
 /// provisioning, as if it had never run "mesh network create" or been

@@ -823,6 +823,8 @@ void printMeshStatusStructured(const bool &force)
 #if ENABLE_BLE_MESH
     line += F("|mesh_role=");
     line += meshRoleText();
+    line += F("|mesh_id=");
+    line += meshShortIdText();
 #else
     line += F("|mesh_role=N/A");
 #endif
