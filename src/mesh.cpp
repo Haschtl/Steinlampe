@@ -36,7 +36,6 @@ extern "C"
 #include "host/ble_att.h" // ble_att_set_preferred_mtu() - see meshSetup()'s own comment
 #if ENABLE_BLE_MESH_PROVISIONER
 #include "esp_ble_mesh_local_data_operation_api.h" // esp_ble_mesh_get_primary_element_address()
-#include "host/ble_gap.h"                          // ble_gap_disc_active()
 #endif
 }
 
@@ -1139,11 +1138,13 @@ void meshProvisionScanStart(uint32_t seconds)
         sendFeedback(F("[Mesh] Scan already running"));
         return;
     }
-    if (ble_gap_disc_active())
-    {
-        sendFeedback(F("[Mesh] BLE scan busy (presence scan?) - try again shortly"));
-        return;
-    }
+    // No ble_gap_disc_active() check here: Mesh's own adapter keeps NimBLE's
+    // single discovery slot permanently busy (ble_gap_disc(..., BLE_HS_FOREVER)
+    // for relaying/receiving), so that check refused every scan on every
+    // Mesh-enabled lamp. Unprovisioned-device beacons arrive through that
+    // same Mesh scan - prov_enable only turns their handling on - and the
+    // periodic presence scan already stands down while a session is active
+    // (meshProvisioningSessionIsActive() in presence_ble.cpp).
     discoveredCount = 0;
     esp_err_t err = esp_ble_mesh_provisioner_prov_enable((esp_ble_mesh_prov_bearer_t)ESP_BLE_MESH_PROV_ADV);
     if (err != ESP_OK)
