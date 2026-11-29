@@ -517,6 +517,12 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
                 myAddr, 0, ESP_BLE_MESH_MODEL_ID_GEN_ONOFF_CLI, ESP_BLE_MESH_CID_NVAL);
             esp_ble_mesh_provisioner_bind_app_key_to_local_model(
                 myAddr, 0, ESP_BLE_MESH_MODEL_ID_LIGHT_LIGHTNESS_CLI, ESP_BLE_MESH_CID_NVAL);
+            // Our Vendor Model is how "mesh cmd" (e.g. the home screen's
+            // per-lamp pattern picker) reaches other lamps - without this
+            // bind meshSendCommand() refused with "bind it via nRF Mesh
+            // first" on every self-made Provisioner.
+            esp_ble_mesh_provisioner_bind_app_key_to_local_model(
+                myAddr, 0, 0x0001, COMPANY_ID);
             sendFeedback(F("[Mesh] Network identity ready"));
         }
         else
@@ -539,6 +545,26 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
 // reach here at all, discriminated via ctx.recv_op - added purely as a
 // real-hardware diagnostic for the "nRF Mesh shows no models / can't add
 // an app key" report, to see whether these messages even reach the node.
+// A member binds its own *Client* models (plus our Vendor Model) to the
+// AppKey it was given, so it can send on/off, brightness and our text
+// commands to other lamps by itself - e.g. its switch/gesture mapped to
+// "mesh on <addr>" - without needing the Provisioner around. Done locally
+// on the member rather than only via Config messages from the Provisioner:
+// that also covers lamps that joined before this existed (on their next
+// boot, see meshSetup()) and members added by any other Provisioner app.
+// Binding an already-bound model just fails harmlessly.
+void selfBindSendingModels(uint16_t appIdx)
+{
+    if (!esp_ble_mesh_node_is_provisioned())
+        return;
+    uint16_t elem = esp_ble_mesh_get_primary_element_address();
+    esp_ble_mesh_node_bind_app_key_to_local_model(elem, ESP_BLE_MESH_CID_NVAL,
+                                                  ESP_BLE_MESH_MODEL_ID_GEN_ONOFF_CLI, appIdx);
+    esp_ble_mesh_node_bind_app_key_to_local_model(elem, ESP_BLE_MESH_CID_NVAL,
+                                                  ESP_BLE_MESH_MODEL_ID_LIGHT_LIGHTNESS_CLI, appIdx);
+    esp_ble_mesh_node_bind_app_key_to_local_model(elem, COMPANY_ID, 0x0001, appIdx);
+}
+
 void configServerCallback(esp_ble_mesh_cfg_server_cb_event_t event, esp_ble_mesh_cfg_server_cb_param_t *param)
 {
     if (event != ESP_BLE_MESH_CFG_SERVER_STATE_CHANGE_EVT)
@@ -550,6 +576,7 @@ void configServerCallback(esp_ble_mesh_cfg_server_cb_event_t event, esp_ble_mesh
         ESP_LOGI(TAG, "AppKey Add: net_idx=0x%04x app_idx=0x%04x",
                  param->value.state_change.appkey_add.net_idx,
                  param->value.state_change.appkey_add.app_idx);
+        selfBindSendingModels(param->value.state_change.appkey_add.app_idx);
     }
 }
 
@@ -682,6 +709,8 @@ enum ProvStep : uint8_t
     PROV_STEP_BIND_ONOFF,
     PROV_STEP_BIND_LIGHTNESS,
     PROV_STEP_BIND_VENDOR,
+    PROV_STEP_BIND_ONOFF_CLI,
+    PROV_STEP_BIND_LIGHTNESS_CLI,
     PROV_STEP_SUB_ADD,
 };
 ProvStep provStep = PROV_STEP_IDLE;
@@ -870,6 +899,20 @@ void onConfigStepResult(uint32_t opcode, bool success)
         bindModel(0x0001, COMPANY_ID);
         break;
     case PROV_STEP_BIND_VENDOR:
+        // The member's own Client models too, so it can SEND on/off and
+        // brightness to other lamps (e.g. a gesture mapped to "mesh on
+        // <addr>") without this Provisioner - before, only the Server side
+        // was bound and a member could only ever be controlled, never
+        // control. (The Vendor Model bound above already covers both
+        // directions for our own text commands.)
+        provStep = PROV_STEP_BIND_ONOFF_CLI;
+        bindModel(ESP_BLE_MESH_MODEL_ID_GEN_ONOFF_CLI);
+        break;
+    case PROV_STEP_BIND_ONOFF_CLI:
+        provStep = PROV_STEP_BIND_LIGHTNESS_CLI;
+        bindModel(ESP_BLE_MESH_MODEL_ID_LIGHT_LIGHTNESS_CLI);
+        break;
+    case PROV_STEP_BIND_LIGHTNESS_CLI:
         if (provTargetGroup != 0)
         {
             provStep = PROV_STEP_SUB_ADD;
@@ -981,6 +1024,12 @@ void meshSetup()
         return;
     }
 #endif
+    // Already a member with an AppKey (restored from NVS): make sure its
+    // sending models are bound too - see selfBindSendingModels().
+    if (esp_ble_mesh_node_is_provisioned() && onoffClient.model &&
+        onoffClient.model->keys[0] == ESP_BLE_MESH_KEY_UNUSED && onoffServer.model &&
+        onoffServer.model->keys[0] != ESP_BLE_MESH_KEY_UNUSED)
+        selfBindSendingModels(onoffServer.model->keys[0]);
     err = esp_ble_mesh_node_prov_enable((esp_ble_mesh_prov_bearer_t)(ESP_BLE_MESH_PROV_ADV | ESP_BLE_MESH_PROV_GATT));
     if (err != ESP_OK)
     {
@@ -1333,6 +1382,29 @@ bool meshProvisionAdd(uint8_t index, uint16_t group)
     provLinkPending = true;
     provLinkCompleted = false;
     sendFeedback(F("[Mesh] Provisioning..."));
+    return true;
+}
+
+bool meshProvisionReconfig(uint16_t addr)
+{
+    if (provStep != PROV_STEP_IDLE)
+    {
+        sendFeedback(F("[Mesh] A provisioning session is already in progress"));
+        return false;
+    }
+    if (!esp_ble_mesh_provisioner_get_node_with_addr(addr))
+    {
+        sendFeedback(String(F("[Mesh] Provisioning 0x")) + String(addr, HEX) + F(" failed: not a member of this mesh"));
+        return false;
+    }
+    // Same chain as after a fresh provisioning; config messages to an
+    // existing node just succeed again (AppKey already present, models
+    // already bound) and the new steps get applied. addKnownNode() at the
+    // end is a no-op for an address already on the list.
+    provTargetGroup = 0;
+    memset(provTargetUuid, 0, sizeof(provTargetUuid));
+    sendFeedback(String(F("[Mesh] Reconfiguring 0x")) + String(addr, HEX) + F("..."));
+    beginNodeConfig(addr);
     return true;
 }
 

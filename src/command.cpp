@@ -411,6 +411,11 @@ static void cmd_Mesh(const String &line, const String &lower)
         uint16_t group = sp > 0 ? (uint16_t)strtoul(rest.substring(sp + 1).c_str(), nullptr, 0) : 0;
         meshProvisionAdd(idx, group);
     }
+    else if (args.startsWith("provision reconfig "))
+    {
+        uint16_t addr = (uint16_t)strtoul(args.substring(19).c_str(), nullptr, 0);
+        meshProvisionReconfig(addr);
+    }
     else if (args.startsWith("provision remove "))
     {
         uint16_t addr = (uint16_t)strtoul(args.substring(17).c_str(), nullptr, 0);
@@ -476,7 +481,7 @@ static void cmd_Mesh(const String &line, const String &lower)
     {
         sendFeedback(F("Usage: mesh on|off <addr> | mesh bri <addr> <pct>"
 #if ENABLE_BLE_MESH_PROVISIONER
-                       " | mesh network create [<net> <app>] | mesh provision scan|stop|list|add|remove"
+                       " | mesh network create [<net> <app>] | mesh provision scan|stop|list|add|reconfig|remove"
                        " | mesh nodes | mesh rename <addr> <name> | mesh cmd <addr> <text> | mesh keys | mesh export nrf"
 #endif
                        ));

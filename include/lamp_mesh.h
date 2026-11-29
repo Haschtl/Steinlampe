@@ -127,6 +127,10 @@ bool meshProvisionAdd(uint8_t index, uint16_t group);
 /// Forgets a node by its mesh address (local bookkeeping only - the node
 /// itself stays fully provisioned, this doesn't send it a Node Reset).
 bool meshProvisionRemove(uint16_t addr);
+/// Re-runs the post-provisioning configuration (AppKey + model binds) on an
+/// already-provisioned member - lets lamps added before a new config step
+/// existed pick it up without being reset and re-added.
+bool meshProvisionReconfig(uint16_t addr);
 
 /// Sets (or clears, with an empty string) a known node's user-facing label.
 /// Sanitizes out ';'/':'/newline (the CSV/log delimiters) before storing.
