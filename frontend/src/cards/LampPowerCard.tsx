@@ -48,8 +48,6 @@ export function LampPowerCard() {
   const potiPct = typeof status.potiVal === 'number' ? Math.round(status.potiVal * 100) : null;
   const hasTouch = status.hasTouch !== false && status.touchState !== undefined && status.touchState !== 'N/A';
   const hasPush = status.hasPush !== false && status.pushEnabled !== undefined && status.pushEnabled !== null;
-  const hasMusic = status.hasMusic !== false && status.musicEnabled !== undefined && status.musicEnabled !== null;
-  const hasLight = status.hasLight !== false;
   const ambientPct = (() => {
     if (typeof status.lightRaw === 'number' && typeof status.lightRawMin === 'number' && typeof status.lightRawMax === 'number' && status.lightRawMax > status.lightRawMin) {
       const n = (status.lightRaw - status.lightRawMin) / (status.lightRawMax - status.lightRawMin);
@@ -238,7 +236,7 @@ export function LampPowerCard() {
     if (drag.moved) handleBrightness(brightnessFromClientX(e.clientX));
   };
 
-  const endSliderDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const endSliderDrag = () => {
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag && !drag.moved) handleLampToggle(!lampOn);
@@ -278,7 +276,7 @@ export function LampPowerCard() {
           {hasPush && <span className="chip-muted text-[11px] px-1.5 py-0.5">Push: {status.pushEnabled ? "ON" : "OFF"}</span>}
           {lightActive && <span className="chip-muted text-[11px] px-1.5 py-0.5"><Trans k="title.light">Light</Trans></span>}
           {typeof ambientPct === 'number' && <span className="chip-muted text-[11px] px-1.5 py-0.5">Ambient: {ambientPct}%</span>}
-          {hasMusic && <span className="chip-muted text-[11px] px-1.5 py-0.5"><Trans k="title.music">Music</Trans></span>}
+          {musicActive && <span className="chip-muted text-[11px] px-1.5 py-0.5"><Trans k="title.music">Music</Trans></span>}
           {touchDimActive && <span className="chip-muted text-[11px] px-1.5 py-0.5">Touch-Dim</span>}
           {presenceActive && <span className="chip-muted text-[11px] px-1.5 py-0.5"><Trans k="title.presenceBle">Presence (BLE)</Trans></span>}
         </div>

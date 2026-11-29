@@ -19,7 +19,7 @@ const RampGraph = ({ duration, reverse, pow = 2, ease = 'linear' }: {
   pow?: number;
   ease?: EaseType;
 }) => {
-  const { path, area, dur, w, h, pad, usableW, usableH } = useMemo(
+  const { path, area, w, h, pad, usableW, usableH } = useMemo(
     () => buildRampPaths(duration ?? 0, ease, pow, reverse),
     [duration, ease, pow, reverse],
   );

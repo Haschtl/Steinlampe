@@ -2,7 +2,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Bluetooth, Copy, Filter, HelpCircle, Home, Loader2, LogOut, Radio, RefreshCw, Send, Settings, Trash2, Wand2, Wrench, Zap, Sliders } from 'lucide-react';
+import { Bluetooth, Copy, Filter, HelpCircle, Home, Loader2, LogOut, Radio, Send, Settings, Trash2, Wand2, Wrench, Zap, Sliders } from 'lucide-react';
 import { X } from 'lucide-react';
 import { ToastContainer, toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -17,7 +17,7 @@ const NAV_ACTIVE_CLASS =
   'border-accent text-accent bg-panel hover:bg-panel/70 focus-visible:bg-panel/80 bg-accent/10 ring-1 ring-accent';
 
 export function RootLayout() {
-  const { t, lang, setLang } = useI18n();
+  const { t } = useI18n();
   const {
     status,
     deviceName,
@@ -26,7 +26,6 @@ export function RootLayout() {
     setLiveLog,
     filterParsed,
     setFilterParsed,
-    connect,
     connectBle,
     connectSerial,
     connectKnownBleDevice,

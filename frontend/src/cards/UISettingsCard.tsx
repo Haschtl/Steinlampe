@@ -3,7 +3,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useConnection } from '@/context/connection';
 import { useI18n, Trans } from '@/i18n';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Button } from '@/components/ui/button';
 
 export function UISettingsCard() {
   const { autoReconnect, setAutoReconnect, knownDevices, forgetDevice, renameDevice, knownSerials, forgetSerial, renameSerial } =

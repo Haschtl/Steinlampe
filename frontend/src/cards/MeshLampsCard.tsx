@@ -78,7 +78,6 @@ function MeshLampRow({ node, sendCmd }: { node: MeshNode; sendCmd: (cmd: string)
 // itself provisioned has no roster of its mesh siblings at all, so showing
 // this card there would just be permanently empty.
 export function MeshLampsCard() {
-  const { t } = useI18n();
   const { status, sendCmd, log } = useConnection();
   const logRef = useRef(log);
   logRef.current = log;

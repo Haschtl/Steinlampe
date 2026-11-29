@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'react-toastify';
-import { BLE_UUIDS, BleDroppedAfterConnectError, connectDevice, disconnectDevice, readLines, requestDevice, subscribeToLines, writeLine, writeLineWithResponse } from './bleClient';
+import { BleDroppedAfterConnectError, connectDevice, disconnectDevice, readLines, requestDevice, subscribeToLines, writeLine, writeLineWithResponse } from './bleClient';
 import { DeviceStatus, parseStatusLine } from './status';
 
 type LogEntry = { ts: number; line: string };
