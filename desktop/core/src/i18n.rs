@@ -97,7 +97,7 @@ dict! {
     "debugLog.enable" => ["Enable debug log", "Debug-Log aktivieren"],
     "debugLog.hint" => [
         "Logs IPC requests/responses and connection events - off by default, nothing is kept while disabled.",
-        "Protokolliert IPC-Anfragen/-Antworten und Verbindungsereignisse - standardm\u{e4}\u{df}ig aus, solange deaktiviert wird nichts gespeichert.",
+        "Protokolliert IPC-Anfragen/-Antworten und Verbindungsereignisse - standardm\u{e4}\u{df}ig aus, solange deaktiviert wird nichts gespeichert."
     ],
     "debugLog.empty" => ["No entries yet.", "Noch keine Eintr\u{e4}ge."],
     "debugLog.clear" => ["Clear", "Leeren"],
