@@ -1194,20 +1194,20 @@ static void startBleAdvertising()
 // is to silently ignore the Pairing Request - such a device could then
 // never pair again until someone wiped the lamp's bonds by hand. The old
 // bond gets dropped so the new pairing can run (by the caller - see
-// below), and this drops the address from the trust list too: new keys
-// mean there's no proof it's still the same device (a public address is
-// trivially claimed), so it gets re-confirmed - pairing gesture, or the
-// post-boot grace window - exactly like a first-time device.
-static void bleRevokeTrustForRepairing(const ble_addr_t &peerIdAddr)
+// below). The trust-list entry deliberately stays: pairing-gesture
+// confirmation is off by default (ENABLE_PAIR_GESTURE_CONFIRM 0), so
+// revoking it (tried 2026-11-29) meant a phone that merely lost its keys
+// was locked out until the next lamp reboot's grace window. Trade-off,
+// accepted: someone claiming a trusted device's public address could
+// re-pair as it - the same behavior Mesh's own repeat-pairing handler
+// always had.
+static void bleLogRepeatPairing(const ble_addr_t &peerIdAddr)
 {
-  String addr = bleAddrToString(peerIdAddr);
-  bool wasTrusted = trustRemoveBle(addr, true);
   if (feedbackAllowed())
   {
     Serial.print(F("[BLE] Erneute Kopplung von "));
-    Serial.print(addr);
-    Serial.println(wasTrusted ? F(" - alte Kopplung und Freigabe verworfen")
-                              : F(" - alte Kopplung verworfen"));
+    Serial.print(bleAddrToString(peerIdAddr));
+    Serial.println(F(" - alte Kopplung verworfen"));
   }
 }
 
@@ -1218,7 +1218,7 @@ static void bleRevokeTrustForRepairing(const ble_addr_t &peerIdAddr)
 extern "C" void quarzlampeBleRepeatPairingEvent(const ble_addr_t *peerIdAddr)
 {
   if (peerIdAddr)
-    bleRevokeTrustForRepairing(*peerIdAddr);
+    bleLogRepeatPairing(*peerIdAddr);
 }
 
 static int bleGapEvent(struct ble_gap_event *event, void *arg)
@@ -1360,7 +1360,7 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
     break;
   case BLE_GAP_EVENT_REPEAT_PAIRING:
   {
-    // See bleRevokeTrustForRepairing(). Must delete exactly the bond
+    // See bleLogRepeatPairing(). Must delete exactly the bond
     // NimBLE found - same identity key it looked it up with - because it
     // re-checks and asks again in a loop for as long as this answers
     // RETRY; if the delete fails, ignoring this one request is the only
@@ -1370,7 +1370,7 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
       return BLE_GAP_REPEAT_PAIRING_IGNORE;
     if (ble_store_util_delete_peer(&desc.peer_id_addr) != 0)
       return BLE_GAP_REPEAT_PAIRING_IGNORE;
-    bleRevokeTrustForRepairing(desc.peer_id_addr);
+    bleLogRepeatPairing(desc.peer_id_addr);
     return BLE_GAP_REPEAT_PAIRING_RETRY;
   }
   default:

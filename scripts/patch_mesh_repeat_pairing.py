@@ -1,17 +1,15 @@
 """
 Forwards BLE_GAP_EVENT_REPEAT_PAIRING from the vendored mesh adapter to
-comms.cpp, so a Mesh-routed connection gets the same repeat-pairing policy
-as one through our own advertising (see bleRevokeTrustForRepairing()).
+comms.cpp (quarzlampeBleRepeatPairingEvent()), so a Mesh-routed
+connection is handled and logged like one through our own advertising
+(see bleLogRepeatPairing()).
 
 esp_ble_mesh's own gap_event_cb owns every connection that came in through
 Mesh's advertising; its REPEAT_PAIRING handler already deletes the old bond
-and answers RETRY, so a peer that lost its keys can pair again - but it
-knew nothing about our app-level trust list, so the re-paired device kept
-its trusted status despite brand-new keys (anyone claiming a trusted
-device's public address would have inherited it). This adds a call into
-quarzlampeBleRepeatPairingEvent() right before that bond delete, which
-drops the address from the trust list so it has to be re-confirmed (pairing
-gesture / post-boot grace window) like any first-time device.
+and answers RETRY, so a peer that lost its keys can pair again. The hook is
+called right before that delete. The trust-list entry is kept on purpose
+(see bleLogRepeatPairing()'s comment: with pairing-gesture confirmation off
+by default, revoking it locked re-paired phones out until a lamp reboot).
 
 Idempotent: safe to run on every build.
 """
