@@ -1,0 +1,15 @@
+# ESP32-C6-only defaults, layered by ESP-IDF on top of sdkconfig.defaults for
+# IDF_TARGET=esp32c6 (kconfig.cmake applies <defaults>.<target> automatically).
+# Only env:c6_zigbee_dev targets the C6 today.
+#
+# esp-zigbee-lib's CMakeLists.txt only links its prebuilt libraries and only
+# exports its include directories when CONFIG_ZB_ENABLED is set - without it,
+# src/zigbee.cpp can't even find esp_zigbee_core.h. This used to live only in
+# the gitignored, per-machine sdkconfig.c6_zigbee_dev, so a fresh checkout
+# (CI) couldn't build the env.
+CONFIG_ZB_ENABLED=y
+# The lamp joins someone else's network as an End Device (HA Dimmable Light),
+# it doesn't form or route one.
+CONFIG_ZB_ZED=y
+# C6's own 802.15.4 radio, no external RCP.
+CONFIG_ZB_RADIO_NATIVE=y
