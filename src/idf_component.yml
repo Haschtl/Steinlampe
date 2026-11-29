@@ -1,2 +1,26 @@
 dependencies:
+  # Pre-existing (b85edf7, the original arduino,espidf migration) - not
+  # directly #include'd anywhere grep finds, so presumably a transitive need
+  # (e.g. OTA/mDNS hostname resolution) - kept as-is, not mine to remove.
   espressif/mdns: "*"
+  # Zigbee dependencies for ENABLE_ZIGBEE (c6_zigbee_dev env) - see the plan
+  # this came from. Targets esp-zigbee-sdk's release/v1.0 (ZBOSS-based,
+  # esp_zb_* API) track deliberately, not the newer main/v2.x (ezb_*) track -
+  # v1.x is what all available third-party documentation/examples are
+  # written against, which matters more here than Espressif's "recommended
+  # for new designs" badge on v2.x, given there's no hardware to debug a
+  # documentation-light API against.
+  #
+  # This file's addition is itself the feasibility probe for a documented
+  # PlatformIO-specific failure (community.platformio.org, Aug 2024): an
+  # older idf-component-manager bundled with PlatformIO rejecting this exact
+  # manifest shape with "Unknown keys: repository_info". That did NOT
+  # reproduce here - dependency resolution succeeded cleanly for every
+  # existing environment, not just c6_zigbee_dev (confirmed: it's a
+  # project-wide manifest, so desk_lamp/on_air/quarzlampe also resolve these
+  # two now, but never link them since nothing in their build references any
+  # esp_zb_*/zboss_* symbol - verified zero flash/RAM size change).
+  espressif/esp-zboss-lib: "~1.6.0"
+  espressif/esp-zigbee-lib: "~1.6.0"
+  idf:
+    version: ">=5.0.0"

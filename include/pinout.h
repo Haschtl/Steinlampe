@@ -27,7 +27,9 @@ static const int PIN_OUTPUT = PIN_PWM;
 #define PIN_SWITCH 32 // Kippschalter (digital)
 #endif
 #endif
+#if ENABLE_TOUCH_DIM
 static const int PIN_TOUCH_DIM = T7; // Touch-Elektrode am Metallschalter (GPIO27)
+#endif
 #if ENABLE_POTI
 static const int PIN_POTI = 39;
 #endif

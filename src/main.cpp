@@ -40,6 +40,9 @@
 #if ENABLE_BLE_MESH_PROVISIONER
 #include "lamp_mesh.h"
 #endif
+#if ENABLE_ZIGBEE
+#include "lamp_zigbee.h"
+#endif
 
 #include <esp_sleep.h>
 
@@ -535,6 +538,10 @@ void setup()
   queueLiveState(false);
   setupCommunications();
   updatePatternEngine();
+
+#if ENABLE_ZIGBEE
+  zigbeeSetup();
+#endif
 
 #if ENABLE_BUTTONS
   initButtons();

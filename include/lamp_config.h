@@ -34,6 +34,16 @@
 #error "ENABLE_BLE_MESH_PROVISIONER requires ENABLE_BLE_MESH=1."
 #endif
 
+// Zigbee (HA Dimmable Light: on/off + brightness) via esp-zigbee-sdk
+// release/v1.0 (ZBOSS-based). Needs an 802.15.4 radio, only present on
+// ESP32-C6/H2 - not classic ESP32/S3, unlike every other ENABLE_* flag in
+// this file. Off by default, on only for the dedicated c6_zigbee_dev probe
+// env (see platformio.ini and the plan this came from) - unverified on real
+// hardware, no C6 board owned yet.
+#ifndef ENABLE_ZIGBEE
+#define ENABLE_ZIGBEE 0
+#endif
+
 // NimBLE (ENABLE_BLE's implementation since the migration off the Bluedroid
 // BLE stack) frees the Classic-BT (BR/EDR) controller memory on init
 // (NimBLEDevice::init() -> esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT)
