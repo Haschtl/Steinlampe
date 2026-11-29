@@ -199,8 +199,26 @@ export async function createOrJoinNetwork(
   appKeyHex?: string,
 ): Promise<string> {
   const cmd = netKeyHex && appKeyHex ? `mesh network create ${netKeyHex} ${appKeyHex}` : 'mesh network create';
-  const reply = await sendAndWaitPrefix(sendCmd, getLog, cmd, '[Mesh]', 5000);
-  if (!reply.startsWith('[Mesh] Network identity')) throw new Error(reply.replace(/^\[Mesh\]\s*/, ''));
+  // The firmware answers "[Mesh] Network identity: net=... app=..." right
+  // away, BEFORE the mesh stack has applied anything; the real outcome
+  // follows asynchronously as "[Mesh] Network identity ready" or
+  // "[Mesh] Network identity setup failed: ...". Waiting only for the first
+  // line reported every failed setup as success. 15s covers the firmware's
+  // own per-step timeouts.
+  const since = getLog().length;
+  await sendCmd(cmd);
+  const reply = await pollUntil(() => {
+    const log = getLog();
+    for (let i = since; i < log.length; i++) {
+      const line = log[i].line;
+      if (!line.startsWith('[Mesh]') || line.startsWith('[Mesh] Network identity:')) continue;
+      return line;
+    }
+    return undefined;
+  }, 15000);
+  if (!reply.startsWith('[Mesh] Network identity ready')) {
+    throw new Error(reply.replace(/^\[Mesh\]\s*(Network identity setup failed:\s*)?/, ''));
+  }
   return reply;
 }
 

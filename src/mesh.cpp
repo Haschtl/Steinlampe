@@ -390,7 +390,8 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
             // meshNetworkCreate()'s own doc comment. A nonzero err_code
             // here means that precondition didn't hold (e.g. this exact
             // lamp was itself joined to someone else's network already).
-            if (param->node_prov_disable_comp.err_code != 0)
+            if (param->node_prov_disable_comp.err_code != 0 &&
+                param->node_prov_disable_comp.err_code != -EALREADY)
             {
                 failNetworkSetup(String(F("release Node role rc=")) + String(param->node_prov_disable_comp.err_code));
                 break;
@@ -404,7 +405,12 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
         ESP_LOGI(TAG, "provisioner enable, err=%d", param->provisioner_prov_enable_comp.err_code);
         if (netSetupStep == NET_SETUP_AWAIT_PROV_ENABLE)
         {
-            if (param->provisioner_prov_enable_comp.err_code != 0)
+            // -EALREADY = already running (any lamp that already had a
+            // network identity restores the Provisioner at boot) - exactly
+            // the state this step wants, not a failure. Treating it as one
+            // made every "join existing mesh" on such a lamp fail.
+            if (param->provisioner_prov_enable_comp.err_code != 0 &&
+                param->provisioner_prov_enable_comp.err_code != -EALREADY)
             {
                 failNetworkSetup(String(F("enable Provisioner rc=")) + String(param->provisioner_prov_enable_comp.err_code));
                 break;
