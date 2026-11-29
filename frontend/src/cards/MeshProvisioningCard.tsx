@@ -27,29 +27,38 @@ import { DeviceStatus } from '@/hooks/status';
 // Plain, three-way status badge - this card's own "am I a provisioner, a
 // provisioned node, or neither yet" display (see src/mesh.cpp's
 // meshRoleText()/the mesh_role= status field). Kept dumb/obvious on purpose:
-// the whole point is a user who has no idea what "provisioner" even means
-// can still tell at a glance what state this exact lamp is in, since mixing
-// the two roles up is the single most confusing thing about self-hosted
-// mesh setup.
+// a user who has no idea what "provisioner" even means can still tell at a
+// glance what state this exact lamp is in, since mixing the two roles up is
+// the single most confusing thing about self-hosted mesh setup. The label
+// stays one short word so it never squeezes the title column next to it
+// (it sits in the header's flex row with shrink-0); the longer explanation
+// is the hover tooltip, and the card body below spells out each state too.
 function MeshRoleBadge({ role }: { role: DeviceStatus['meshRole'] }) {
   const { t } = useI18n();
+  const chip = 'chip-muted shrink-0 whitespace-nowrap';
   if (role === 'provisioner') {
     return (
-      <span className="chip-muted shrink-0 bg-accent/15 text-accent">
-        {t('label.meshRoleProvisioner', 'Provisioner (manages other lamps)')}
+      <span
+        className={`${chip} bg-accent/15 text-accent`}
+        title={t('hint.meshRoleProvisioner', 'This lamp adds other lamps to the mesh and controls them.')}
+      >
+        {t('label.meshRoleProvisioner', 'Manager')}
       </span>
     );
   }
   if (role === 'node') {
     return (
-      <span className="chip-muted shrink-0 bg-emerald-500/15 text-emerald-400">
-        {t('label.meshRoleNode', 'Provisioned (controlled by another provisioner)')}
+      <span
+        className={`${chip} bg-emerald-500/15 text-emerald-400`}
+        title={t('hint.meshRoleNode', 'This lamp was added to the mesh by another lamp and is controlled from there.')}
+      >
+        {t('label.meshRoleNode', 'Member')}
       </span>
     );
   }
   return (
-    <span className="chip-muted shrink-0">
-      {t('label.meshRoleNone', 'Not part of a mesh yet')}
+    <span className={chip} title={t('hint.meshRoleNone', "This lamp isn't part of a mesh network yet.")}>
+      {t('label.meshRoleNone', 'No mesh')}
     </span>
   );
 }
