@@ -459,6 +459,29 @@ static void cmd_Mesh(const String &line, const String &lower)
             sendFeedback(F("Usage: mesh rename <addr> <name>"));
         }
     }
+    else if (args.startsWith("peer "))
+    {
+        // Sent by the managing lamp to every member (see mesh.cpp's
+        // rosterTick()): "peer <addr> <id> [<name...>]" | "peer forget <addr>"
+        String rest = args.substring(5);
+        rest.trim();
+        if (rest.startsWith("forget "))
+        {
+            meshPeerForget((uint16_t)strtoul(rest.substring(7).c_str(), nullptr, 0));
+        }
+        else
+        {
+            int sp1 = rest.indexOf(' ');
+            int sp2 = sp1 > 0 ? rest.indexOf(' ', sp1 + 1) : -1;
+            if (sp1 > 0)
+            {
+                uint16_t addr = (uint16_t)strtoul(rest.substring(0, sp1).c_str(), nullptr, 0);
+                String idStr = sp2 > 0 ? rest.substring(sp1 + 1, sp2) : rest.substring(sp1 + 1);
+                uint32_t id = (uint32_t)strtoul(idStr.c_str(), nullptr, 16);
+                meshPeerUpsert(addr, id, sp2 > 0 ? rest.substring(sp2 + 1) : String());
+            }
+        }
+    }
     else if (args.startsWith("cmd "))
     {
         String rest = args.substring(4);

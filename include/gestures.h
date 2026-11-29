@@ -21,6 +21,7 @@ enum GestureAction : uint8_t
     ACTION_MESH_SET_ON,         // param1 = mesh addr
     ACTION_MESH_SET_OFF,        // param1 = mesh addr
     ACTION_MESH_SET_BRIGHTNESS, // param1 = mesh addr, param2 = percent*10
+    ACTION_MESH_TOGGLE,         // param1 = mesh addr; the target toggles itself
 };
 
 enum GestureInputKind : uint8_t

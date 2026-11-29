@@ -140,6 +140,11 @@ bool meshProvisionReconfig(uint16_t addr);
 /// Returns false if `addr` isn't in the known-nodes list.
 bool meshRenameNode(uint16_t addr, const String &name);
 
+/// Member side of the lamp list the managing lamp broadcasts ("mesh peer
+/// ..."): adds/updates/removes one entry. No-ops on the managing lamp.
+bool meshPeerUpsert(uint16_t addr, uint32_t id, const String &name);
+bool meshPeerForget(uint16_t addr);
+
 /// Listing of this lamp's persisted known nodes: a "[Mesh] Known nodes
 /// (<n>):" header line followed by exactly <n> "  NODE addr=0x.. uuid=..
 /// name=.." lines - same count-header shape as meshProvisionListText(), for

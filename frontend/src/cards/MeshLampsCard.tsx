@@ -87,9 +87,10 @@ function MeshLampTile({ node, sendCmd }: { node: MeshNode; sendCmd: (cmd: string
 // The home screen's lamp control, repeated for every other lamp in this
 // lamp's mesh - control the whole mesh from one connection.
 //
-// Only shown on the managing lamp: the list of mesh lamps lives on the lamp
-// that added them (src/mesh.cpp's knownNodes[]); a member has no such list.
-// HomeSection fetches the mesh status group so status.meshRole is known here.
+// The managing lamp keeps the list of mesh lamps and broadcasts it (names
+// included) to every member (src/mesh.cpp's rosterTick()), so this works
+// from any lamp in the mesh. HomeSection fetches the mesh status group so
+// status.meshRole/meshNodeCount are known here.
 export function MeshLampsCard() {
   const { status, sendCmd, log } = useConnection();
   const logRef = useRef(log);
@@ -109,12 +110,16 @@ export function MeshLampsCard() {
     }
   };
 
-  useEffect(() => {
-    if (status.meshRole === 'provisioner' && status.meshNet) refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status.meshRole, status.meshNet, status.meshNodeCount]);
+  const isManager = status.meshRole === 'provisioner' && !!status.meshNet;
+  const isMember = status.meshRole === 'node';
 
-  if (status.meshRole !== 'provisioner' || !status.meshNet) return null;
+  useEffect(() => {
+    if (isManager || isMember) refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isManager, isMember, status.meshNodeCount]);
+
+  // A member that hasn't received the list yet has nothing to show or do here.
+  if (!isManager && !(isMember && nodes.length > 0)) return null;
 
   return (
     <Card>

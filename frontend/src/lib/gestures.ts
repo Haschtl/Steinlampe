@@ -5,7 +5,7 @@
 
 export type InputKind = 'sw' | 'bt' | 'po';
 export type GestureKind = 'tap' | 'swing' | 'lp' | 'dl';
-export type ActionKind = 'quick' | 'toggle' | 'on' | 'off' | 'bri' | 'mesh_on' | 'mesh_off' | 'mesh_bri';
+export type ActionKind = 'quick' | 'toggle' | 'on' | 'off' | 'bri' | 'mesh_on' | 'mesh_off' | 'mesh_bri' | 'mesh_toggle';
 
 export type GestureRow = {
   id: string;
@@ -80,6 +80,7 @@ export function parseGestureAction(val: string): Pick<GestureRow, 'action' | 'pa
       return { action: 'bri', param1: rest, param2: '' };
     case 'mesh_on':
     case 'mesh_off':
+    case 'mesh_toggle':
       return { action: head, param1: rest, param2: '' };
     case 'mesh_bri': {
       const idx = rest.indexOf(':');
@@ -115,7 +116,7 @@ export function serializeRow(row: GestureRow): string {
   else key += `s${row.count}${row.state}`;
 
   let action: string = row.action;
-  if (row.action === 'bri' || row.action === 'mesh_on' || row.action === 'mesh_off') action += `:${row.param1}`;
+  if (row.action === 'bri' || row.action === 'mesh_on' || row.action === 'mesh_off' || row.action === 'mesh_toggle') action += `:${row.param1}`;
   else if (row.action === 'mesh_bri') action += `:${row.param1}:${row.param2}`;
 
   return `${key}=${action}`;

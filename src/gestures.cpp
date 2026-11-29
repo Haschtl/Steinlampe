@@ -21,7 +21,7 @@
 //          lp            - long press
 //          dl            - double-long (short press+release, then hold)
 // action:  quick | toggle | on | off | bri:<pct> | mesh_on:<addr> |
-//          mesh_off:<addr> | mesh_bri:<addr>:<pct>
+//          mesh_off:<addr> | mesh_bri:<addr>:<pct> | mesh_toggle:<addr>
 // addr accepts decimal or 0x-hex.
 
 GestureBinding gestureBindings[MAX_GESTURE_BINDINGS];
@@ -77,10 +77,17 @@ void dispatchGestureAction(const GestureBinding &b)
     case ACTION_MESH_SET_BRIGHTNESS:
         meshSendLightness(b.param1, b.param2 / 10.0f);
         break;
+    case ACTION_MESH_TOGGLE:
+        // Generic OnOff has no toggle and this lamp doesn't know the
+        // target's state - so the target toggles itself, via our own
+        // text command channel (Vendor Model).
+        meshSendCommand(b.param1, F("toggle"));
+        break;
 #else
     case ACTION_MESH_SET_ON:
     case ACTION_MESH_SET_OFF:
     case ACTION_MESH_SET_BRIGHTNESS:
+    case ACTION_MESH_TOGGLE:
         sendFeedback(F("[Gesture] Mesh action configured, but Mesh disabled at build"));
         break;
 #endif
@@ -124,6 +131,10 @@ static String actionToToken(const GestureBinding &b)
         break;
     case ACTION_MESH_SET_OFF:
         out = F("mesh_off:0x");
+        out += String(b.param1, HEX);
+        break;
+    case ACTION_MESH_TOGGLE:
+        out = F("mesh_toggle:0x");
         out += String(b.param1, HEX);
         break;
     case ACTION_MESH_SET_BRIGHTNESS:
@@ -319,11 +330,11 @@ static bool parseAction(const String &val, GestureBinding &b)
         b.param1 = (uint16_t)(tail.toFloat() * 10.0f + 0.5f);
         return true;
     }
-    if (head == "mesh_on" || head == "mesh_off")
+    if (head == "mesh_on" || head == "mesh_off" || head == "mesh_toggle")
     {
         if (tail.isEmpty())
             return false;
-        b.action = (head == "mesh_on") ? ACTION_MESH_SET_ON : ACTION_MESH_SET_OFF;
+        b.action = head == "mesh_on" ? ACTION_MESH_SET_ON : head == "mesh_off" ? ACTION_MESH_SET_OFF : ACTION_MESH_TOGGLE;
         b.param1 = (uint16_t)strtoul(tail.c_str(), nullptr, 0);
         return true;
     }

@@ -25,6 +25,8 @@ function describeGestureAction(row: GestureRow, t: (k: string, fb: string) => st
       return t('label.actionMeshOn', 'Mesh: turn on');
     case 'mesh_off':
       return t('label.actionMeshOff', 'Mesh: turn off');
+    case 'mesh_toggle':
+      return t('label.actionMeshToggle', 'Mesh: toggle on/off');
     case 'mesh_bri':
       return t('label.actionMeshBri', 'Mesh: set brightness');
     default:

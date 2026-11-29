@@ -319,6 +319,8 @@ esp_ble_mesh_comp_t composition = {
 void recordDiscovered(const uint8_t uuid[16], const esp_ble_mesh_bd_addr_t addr,
                        esp_ble_mesh_addr_type_t addrType, int8_t rssi);
 void beginNodeConfig(uint16_t targetAddr);
+void scheduleRosterSync(uint32_t delayMs); // lamp list distribution, see rosterTick()
+constexpr uint32_t ROSTER_BOOT_SYNC_DELAY_MS = 10000;
 
 // ---------- Local network identity setup (Provisioner role choice) ----------
 // meshNetworkCreate()/the boot-time local-key restore both need the exact
@@ -545,6 +547,7 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
             esp_ble_mesh_provisioner_bind_app_key_to_local_model(
                 myAddr, 0, 0x0001, COMPANY_ID);
             sendFeedback(F("[Mesh] Network identity ready"));
+            scheduleRosterSync(ROSTER_BOOT_SYNC_DELAY_MS);
         }
         else
         {
@@ -830,16 +833,22 @@ bool removeKnownNodeByAddr(uint16_t addr)
     return false;
 }
 
-bool renameKnownNodeByAddr(uint16_t addr, const String &rawName)
+String sanitizeNodeName(const String &rawName)
 {
-    // Strip the CSV/log delimiters a name could otherwise break (same
-    // sanitize-at-the-boundary approach as gestureBindingsToCsv() rather
-    // than escaping them later in every consumer).
     String name = rawName;
     name.replace(';', ' ');
     name.replace(':', ' ');
     name.replace('\n', ' ');
     name.trim();
+    return name;
+}
+
+bool renameKnownNodeByAddr(uint16_t addr, const String &rawName)
+{
+    // Strip the CSV/log delimiters a name could otherwise break (same
+    // sanitize-at-the-boundary approach as gestureBindingsToCsv() rather
+    // than escaping them later in every consumer).
+    String name = sanitizeNodeName(rawName);
     for (uint8_t i = 0; i < knownNodeCount; ++i)
     {
         if (knownNodes[i].addr != addr)
@@ -849,6 +858,71 @@ bool renameKnownNodeByAddr(uint16_t addr, const String &rawName)
         return true;
     }
     return false;
+}
+
+// ---------- Lamp list distribution (manager -> every member) ----------
+// Only the managing lamp learns addresses/names (it adds the lamps), so a
+// member's list was empty: no names in its gesture targets, no mesh lamps on
+// its Home page. The manager now broadcasts every entry (itself included)
+// as a "mesh peer <addr> <id> <name>" text command to the all-nodes address
+// via the Vendor Model; members upsert it into the same knownNodes[] list.
+// Sent after a lamp was added/renamed/forgotten and once after every boot
+// (heals members that missed a broadcast - segmented group messages are
+// unacknowledged). One entry per message, paced, so a long list doesn't
+// flood the mesh.
+constexpr uint32_t ROSTER_SEND_INTERVAL_MS = 400;
+int rosterSendNext = -1; // -1 idle; 0 = own entry; i = knownNodes[i - 1]
+uint32_t rosterSendDueMs = 0;
+
+// Fills in an ID dropped as stale (see meshSetKnownNodesFromCsv()) from the
+// stack's own node table, which keeps the full UUID - manager only.
+void recoverNodeId(KnownNode &n)
+{
+    if (n.uuidShort != 0)
+        return;
+    if (const esp_ble_mesh_node_t *sn = esp_ble_mesh_provisioner_get_node_with_addr(n.addr))
+        n.uuidShort = uuidShortOf(sn->dev_uuid);
+}
+
+void scheduleRosterSync(uint32_t delayMs)
+{
+    if (!meshHasLocalKeys)
+        return; // only the manager distributes
+    rosterSendNext = 0;
+    rosterSendDueMs = millis() + delayMs;
+}
+
+String peerLine(uint16_t addr, uint32_t id, const String &name)
+{
+    return String(F("mesh peer 0x")) + String(addr, HEX) + ' ' + shortIdHex(id) + ' ' + name;
+}
+
+void rosterTick()
+{
+    if (rosterSendNext < 0 || (int32_t)(millis() - rosterSendDueMs) < 0)
+        return;
+    rosterSendDueMs = millis() + ROSTER_SEND_INTERVAL_MS;
+    if (provStep != PROV_STEP_IDLE)
+        return; // don't compete with a node configuration in flight
+    String line;
+    if (rosterSendNext == 0)
+    {
+        line = peerLine(esp_ble_mesh_get_primary_element_address(), uuidShortOf(devUuid),
+                        sanitizeNodeName(getBleName()).substring(0, MAX_NODE_NAME_LEN));
+    }
+    else if (rosterSendNext <= knownNodeCount)
+    {
+        KnownNode &n = knownNodes[rosterSendNext - 1];
+        recoverNodeId(n);
+        line = peerLine(n.addr, n.uuidShort, n.name);
+    }
+    else
+    {
+        rosterSendNext = -1;
+        return;
+    }
+    meshSendCommand(0xFFFF, line);
+    rosterSendNext++;
 }
 
 void failProvisioning(const String &reason)
@@ -965,6 +1039,7 @@ void onConfigStepResult(uint32_t opcode, bool success)
         addKnownNode(provTargetAddr, provTargetUuid);
         sendFeedback(String(F("[Mesh] Provisioned + configured 0x")) + String(provTargetAddr, HEX));
         provStep = PROV_STEP_IDLE;
+        scheduleRosterSync(1000); // new lamp gets the list, the others its entry
         break;
     default:
         break;
@@ -1386,6 +1461,7 @@ void meshProvisionTick()
     // restore forever, since netSetupStep would never return to IDLE).
     if (netSetupStep != NET_SETUP_IDLE && (int32_t)(millis() - netSetupDueMs) >= 0)
         failNetworkSetup(F("timed out waiting for the mesh stack"));
+    rosterTick();
 }
 
 // Count-in-header + one fixed-shape "DEV ..."/"NODE ..." line per item -
@@ -1481,9 +1557,50 @@ bool meshProvisionRemove(uint16_t addr)
     // the node itself is untouched and still fully provisioned.
     bool removed = removeKnownNodeByAddr(addr);
     saveSettings();
+    if (removed && meshHasLocalKeys)
+        meshSendCommand(0xFFFF, String(F("mesh peer forget 0x")) + String(addr, HEX));
     sendFeedback(removed ? String(F("[Mesh] Forgot 0x")) + String(addr, HEX) + F(" (node itself not reset)")
                           : String(F("[Mesh] 0x")) + String(addr, HEX) + F(" wasn't in the known-nodes list"));
     return removed;
+}
+
+// Receiving side of the lamp list distribution (see rosterTick()).
+// Ignored on the manager - its own list is the source of truth, and it
+// hears its own broadcasts back.
+bool meshPeerUpsert(uint16_t addr, uint32_t id, const String &rawName)
+{
+    if (meshHasLocalKeys || addr == 0 || addr == esp_ble_mesh_get_primary_element_address())
+        return false;
+    String name = sanitizeNodeName(rawName).substring(0, MAX_NODE_NAME_LEN);
+    KnownNode *n = nullptr;
+    for (uint8_t i = 0; i < knownNodeCount; ++i)
+        if (knownNodes[i].addr == addr)
+            n = &knownNodes[i];
+    if (!n)
+    {
+        if (knownNodeCount >= MAX_KNOWN_NODES)
+            return false;
+        n = &knownNodes[knownNodeCount++];
+        *n = {addr, id};
+    }
+    else if (n->uuidShort == id && name == n->name)
+    {
+        return false; // unchanged - no flash write
+    }
+    n->uuidShort = id;
+    strncpy(n->name, name.c_str(), MAX_NODE_NAME_LEN);
+    n->name[MAX_NODE_NAME_LEN] = '\0';
+    saveSettings();
+    ESP_LOGI(TAG, "lamp list: 0x%04x = %s", addr, n->name);
+    return true;
+}
+
+bool meshPeerForget(uint16_t addr)
+{
+    if (meshHasLocalKeys || !removeKnownNodeByAddr(addr))
+        return false;
+    saveSettings();
+    return true;
 }
 
 bool meshRenameNode(uint16_t addr, const String &name)
@@ -1493,6 +1610,7 @@ bool meshRenameNode(uint16_t addr, const String &name)
     {
         saveSettings();
         sendFeedback(String(F("[Mesh] Renamed 0x")) + String(addr, HEX) + F(" to ") + name);
+        scheduleRosterSync(500);
     }
     else
     {
@@ -1515,11 +1633,7 @@ String meshKnownNodesText()
     String out = String(F("[Mesh] Known nodes (")) + String(knownNodeCount) + F("):");
     for (uint8_t i = 0; i < knownNodeCount; ++i)
     {
-        // Entries whose ID was dropped as stale (see meshSetKnownNodesFromCsv())
-        // get it back from the stack's own node table, which keeps the full UUID.
-        if (knownNodes[i].uuidShort == 0)
-            if (const esp_ble_mesh_node_t *sn = esp_ble_mesh_provisioner_get_node_with_addr(knownNodes[i].addr))
-                knownNodes[i].uuidShort = uuidShortOf(sn->dev_uuid);
+        recoverNodeId(knownNodes[i]);
         out += F("\n  NODE addr=0x");
         out += String(knownNodes[i].addr, HEX);
         out += F(" uuid=");

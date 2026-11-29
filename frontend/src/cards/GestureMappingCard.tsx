@@ -113,6 +113,7 @@ export function GestureMappingCard() {
   const sendMeshTest = (row: GestureRow) => {
     if (row.action === 'mesh_on' && row.param1) sendCmd(`mesh on ${row.param1}`).catch((e) => console.warn(e));
     else if (row.action === 'mesh_off' && row.param1) sendCmd(`mesh off ${row.param1}`).catch((e) => console.warn(e));
+    else if (row.action === 'mesh_toggle' && row.param1) sendCmd(`mesh cmd ${row.param1} toggle`).catch((e) => console.warn(e));
     else if (row.action === 'mesh_bri' && row.param1) sendCmd(`mesh bri ${row.param1} ${row.param2 || '50'}`).catch((e) => console.warn(e));
   };
 
@@ -139,7 +140,7 @@ export function GestureMappingCard() {
           const gestureOptions = gestureOptionsFor(row.inputKind);
           const hasCount = row.gestureKind === 'tap' || row.gestureKind === 'swing';
           const hasState = hasCount;
-          const isMesh = row.action === 'mesh_on' || row.action === 'mesh_off' || row.action === 'mesh_bri';
+          const isMesh = row.action === 'mesh_on' || row.action === 'mesh_off' || row.action === 'mesh_toggle' || row.action === 'mesh_bri';
           return (
             <div key={row.id} className="flex flex-wrap items-end gap-2 rounded-lg border border-border p-2">
               <label className="flex flex-col gap-1 text-xs">
@@ -206,6 +207,7 @@ export function GestureMappingCard() {
                     <SelectItem value="bri">{t('label.actionBri', 'Set brightness')}</SelectItem>
                     <SelectItem value="mesh_on">{t('label.actionMeshOn', 'Mesh: turn on')}</SelectItem>
                     <SelectItem value="mesh_off">{t('label.actionMeshOff', 'Mesh: turn off')}</SelectItem>
+                    <SelectItem value="mesh_toggle">{t('label.actionMeshToggle', 'Mesh: toggle on/off')}</SelectItem>
                     <SelectItem value="mesh_bri">{t('label.actionMeshBri', 'Mesh: set brightness')}</SelectItem>
                   </SelectContent>
                 </Select>
