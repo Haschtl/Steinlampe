@@ -6,6 +6,30 @@ import { DeviceStatus, parseStatusLine } from './status';
 type LogEntry = { ts: number; line: string };
 
 const BLE_PAIR_PENDING_TOAST_ID = 'ble-pair-pending';
+// See connectingSinceRef's own comment - a real connect sequence (requestDevice
+// already happened; this is just the GATT connect+discover+handshake) should
+// always settle well under this.
+const CONNECTING_STUCK_MS = 20000;
+
+// The one true "nothing connected" baseline - used both for the initial
+// state and to fully reset on disconnect (cleanup() below). DeviceStatus has
+// ~100 optional fields (mesh*/pattern*/radar*/filters*/io*/timers*/misc*/
+// sensors*/custom*/...) picked up piecemeal from whichever STATUS|/status
+// <group> lines happened to arrive - cleanup() used to only clear a
+// hand-picked ~15 of them, so switching lamps (or even just reconnecting to
+// the same one) kept showing every other field's value from the *previous*
+// connection until the new one happened to resend it. Resetting to this
+// exact same object both places means a future DeviceStatus field is
+// correctly cleared on disconnect automatically, with nothing to remember to
+// update here.
+const INITIAL_STATUS: DeviceStatus = {
+  connected: false,
+  statusReady: false,
+  connecting: false,
+  deviceName: '',
+  lastStatusAt: null,
+  patternCount: 0,
+};
 
 type BleApi = {
   status: DeviceStatus;
@@ -32,14 +56,7 @@ type BleApi = {
 };
 
 export function useBle(): BleApi {
-  const [status, setStatus] = useState<DeviceStatus>({
-    connected: false,
-    statusReady: false,
-    connecting: false,
-    deviceName: '',
-    lastStatusAt: null,
-    patternCount: 0,
-  });
+  const [status, setStatus] = useState<DeviceStatus>(INITIAL_STATUS);
   const [log, setLogState] = useState<LogEntry[]>([]);
   const setLog = useCallback((v: LogEntry[] | ((prev: LogEntry[]) => LogEntry[])) => setLogState(v), []);
   const [liveLog, setLiveLog] = useState(true);
@@ -62,6 +79,18 @@ export function useBle(): BleApi {
   const statusCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
   const deviceRef = useRef<BluetoothDevice | null>(null);
   const connectingRef = useRef(false);
+  // Timestamp connectingRef last became true. connectWithDevice()'s guard
+  // below silently no-ops (no log, no toast) while it's set - correct for
+  // the brief real overlap it was written for (StrictMode double-invoke /
+  // auto-reconnect racing a manual click), but if the awaited connect
+  // sequence itself never settles (e.g. the tab was backgrounded/suspended
+  // mid-await - the browser doesn't abort the pending promise, so the
+  // try/finally that would clear connectingRef never runs), this flag would
+  // otherwise stay stuck true forever, silently blocking every future
+  // connect attempt with zero feedback - exactly "clicked Connect, nothing
+  // happens, log stays empty". CONNECTING_STUCK_MS below is the ceiling
+  // before the guard gives up on it and lets a new attempt through anyway.
+  const connectingSinceRef = useRef(0);
   const liveLogRef = useRef(true);
   const lastLogRef = useRef<{ line: string; ms: number }>({ line: '', ms: 0 });
   const pendingLogRef = useRef<LogEntry[]>([]);
@@ -387,24 +416,10 @@ export function useBle(): BleApi {
     statusEverReadyRef.current = false;
     cmdCharRef.current = null;
     statusCharRef.current = null;
-    setStatus((s) => ({
-      ...s,
-      connected: false,
-      statusReady: false,
-      connecting: false,
-      deviceName: '',
-      currentPattern: undefined,
-      brightness: undefined,
-      lampState: undefined,
-      switchState: undefined,
-      touchState: undefined,
-      hasLight: undefined,
-      hasMusic: undefined,
-      hasPoti: undefined,
-      hasPush: undefined,
-      hasPresenceBle: undefined,
-      hasRadar: undefined,
-    }));
+    // Full replace, not a spread-merge - see INITIAL_STATUS's own comment on
+    // why a hand-picked partial reset kept leaking the previous lamp's
+    // fields into the next connection.
+    setStatus(INITIAL_STATUS);
   }, []);
 
   const attachListeners = useCallback(
@@ -454,11 +469,17 @@ export function useBle(): BleApi {
       // Guard against concurrent gatt.connect() (manual connect racing the
       // auto-reconnect effect / StrictMode double-invoke) — BlueZ rejects
       // parallel connects on the same device with a generic NetworkError.
-      if (connectingRef.current) return;
+      // Past CONNECTING_STUCK_MS, treat it as abandoned rather than still
+      // genuinely in flight - see connectingSinceRef's own comment.
+      if (connectingRef.current) {
+        if (Date.now() - connectingSinceRef.current < CONNECTING_STUCK_MS) return;
+        pushLog('Previous connect attempt never finished - retrying anyway');
+      }
       // Already connected to this device (e.g. auto-reconnect firing again):
       // don't tear down the live link with a fresh connect.
       if (dev.gatt?.connected) return;
       connectingRef.current = true;
+      connectingSinceRef.current = Date.now();
       deviceRef.current = dev;
       try {
         const { cmdChar, statusChar } = await connectDevice(dev);
