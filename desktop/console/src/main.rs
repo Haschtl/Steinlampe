@@ -67,6 +67,27 @@ enum UiToCore {
     ApplyUpdate,
 }
 
+impl UiToCore {
+    /// Short one-line description for the debug log (`debug_log_enabled`,
+    /// see `ConsoleApp`) - deliberately not a `Debug` derive, since that
+    /// would require it on `Rule`/`VisualizerConfig` too just for this; this
+    /// only needs to say roughly what's being sent, not the full payload.
+    fn describe(&self) -> String {
+        match self {
+            UiToCore::Scan => "Scan".to_string(),
+            UiToCore::Connect { lamp_key, name } => format!("Connect({name} / {lamp_key})"),
+            UiToCore::SendCommand { lamp_key, line } => format!("SendCommand({lamp_key}: {line:?})"),
+            UiToCore::Reconnect(lamp_key) => format!("Reconnect({lamp_key})"),
+            UiToCore::SaveRule(rule) => format!("SaveRule({})", rule.name),
+            UiToCore::DeleteRule(id) => format!("DeleteRule({id})"),
+            UiToCore::FireRule(id) => format!("FireRule({id})"),
+            UiToCore::SetVisualizer(Some(_)) => "SetVisualizer(Some)".to_string(),
+            UiToCore::SetVisualizer(None) => "SetVisualizer(None)".to_string(),
+            UiToCore::ApplyUpdate => "ApplyUpdate".to_string(),
+        }
+    }
+}
+
 enum CoreToUi {
     Lamps { lamps: Vec<LampSummary>, bluetooth_powered: Option<bool> },
     ScanResults(Vec<ScannedLamp>),
@@ -82,6 +103,16 @@ enum CoreToUi {
     UpdateApplyFailed(String),
     Status(String),
     WebhookToken(String),
+    /// Only sent for a request explicitly initiated by the UI
+    /// (`UiToCore`) and its immediate outcome - deliberately NOT for the
+    /// routine `lamp_poll`/`aux_poll` background ticks, which would just
+    /// flood this with near-identical lines every 150ms/1.5s and bury the
+    /// genuinely useful entries (same lesson as the web app's own
+    /// heartbeat-vs-full-status-fetch fix). Always sent regardless of
+    /// `debug_log_enabled` - cheap at this frequency either way, and the UI
+    /// decides whether to keep or drop it on arrival so toggling the
+    /// checkbox takes effect immediately without restarting the poll loop.
+    DebugLog(String),
 }
 
 /// Runs on a background tokio runtime (its own OS thread - eframe owns the
@@ -118,11 +149,13 @@ async fn run_core(
             match IpcClient::connect().await {
                 Ok(c) => break c,
                 Err(e) => {
+                    notify(CoreToUi::DebugLog(format!("daemon connect failed: {e}")));
                     notify(CoreToUi::Status(format!("{}: {e}", t(lang, "console.waitingForDaemon"))));
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             }
         };
+        notify(CoreToUi::DebugLog("daemon connected".to_string()));
         notify(CoreToUi::Status(t(lang, "console.connectedToDaemon").to_string()));
         // The webhook auth token never changes while this daemon instance is
         // alive - fetched once here, not on every poll tick like the rest of
@@ -189,6 +222,8 @@ async fn run_core(
                     // down (not a daemon-connection problem) - exit for
                     // good, not back to the top of the reconnect loop.
                     let Some(msg) = msg else { return };
+                    let debug_desc = msg.describe();
+                    notify(CoreToUi::DebugLog(format!("> {debug_desc}")));
                     if matches!(&msg, UiToCore::ApplyUpdate) {
                         // Deliberately NOT sent over the shared `client` -
                         // that's one persistent, strictly request-then-
@@ -209,13 +244,21 @@ async fn run_core(
                             match IpcClient::connect().await {
                                 Ok(mut fresh) => match fresh.request(RequestKind::ApplyUpdate).await {
                                     Ok(IpcResponse::Ok) => {
+                                        notify(CoreToUi::DebugLog("< ApplyUpdate ok".to_string()));
                                         notify(CoreToUi::Status(t(lang, "console.updateApplied").to_string()))
                                     }
-                                    Ok(IpcResponse::Error { message }) => notify(CoreToUi::UpdateApplyFailed(message)),
+                                    Ok(IpcResponse::Error { message }) => {
+                                        notify(CoreToUi::DebugLog(format!("< ApplyUpdate error: {message}")));
+                                        notify(CoreToUi::UpdateApplyFailed(message))
+                                    }
                                     Ok(_) => {}
-                                    Err(e) => notify(CoreToUi::UpdateApplyFailed(e.to_string())),
+                                    Err(e) => {
+                                        notify(CoreToUi::DebugLog(format!("< ApplyUpdate transport error: {e}")));
+                                        notify(CoreToUi::UpdateApplyFailed(e.to_string()))
+                                    }
                                 },
                                 Err(e) => {
+                                    notify(CoreToUi::DebugLog(format!("< ApplyUpdate connect failed: {e}")));
                                     notify(CoreToUi::UpdateApplyFailed(format!("could not reach daemon: {e}")))
                                 }
                             }
@@ -236,12 +279,20 @@ async fn run_core(
                         UiToCore::ApplyUpdate => unreachable!("ApplyUpdate is handled on its own connection above"),
                     };
                     match client.request(kind).await {
-                        Ok(IpcResponse::ScanResults { lamps }) => notify(CoreToUi::ScanResults(lamps)),
+                        Ok(IpcResponse::ScanResults { lamps }) => {
+                            notify(CoreToUi::DebugLog(format!("< {debug_desc}: {} lamp(s) found", lamps.len())));
+                            notify(CoreToUi::ScanResults(lamps))
+                        }
                         Ok(IpcResponse::Rules { rules }) => notify(CoreToUi::Rules(rules)),
                         Ok(IpcResponse::Visualizer { config, last_error }) => notify(CoreToUi::Visualizer { config, last_error }),
-                        Ok(IpcResponse::Error { message }) => notify(CoreToUi::Status(message)),
+                        Ok(IpcResponse::Error { message }) => {
+                            notify(CoreToUi::DebugLog(format!("< {debug_desc}: error: {message}")));
+                            notify(CoreToUi::Status(message))
+                        }
+                        Ok(IpcResponse::Ok) => notify(CoreToUi::DebugLog(format!("< {debug_desc}: ok"))),
                         Ok(_) => {}
                         Err(e) => {
+                            notify(CoreToUi::DebugLog(format!("< {debug_desc}: transport error: {e}")));
                             notify(CoreToUi::Status(e.to_string()));
                             continue 'reconnect;
                         }
@@ -257,6 +308,7 @@ enum Section {
     Connections,
     Rules,
     Visualizer,
+    DebugLog,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -447,6 +499,13 @@ struct ConsoleApp {
     visualizer_targets: HashSet<String>,
     visualizer_gain: f32,
     visualizer_unsupported: Option<String>,
+    /// Off by default - the debug log is for diagnosing a connection/IPC
+    /// problem, not something every user needs running all the time. While
+    /// off, incoming `CoreToUi::DebugLog`/mirrored `Status` lines are
+    /// dropped immediately rather than buffered, so toggling it off also
+    /// stops it from costing any memory, not just from being drawn.
+    debug_log_enabled: bool,
+    debug_log: Vec<String>,
     update_available: Option<UpdateInfo>,
     /// True from clicking "Update now" until either a fresh `UpdateStatus`
     /// comes back with nothing available (success - the daemon restarted on
@@ -667,6 +726,20 @@ impl ConsoleApp {
         let _ = self.to_core.send(UiToCore::SetVisualizer(self.visualizer_config()));
     }
 
+    /// Bounded like the web app's own log tab (`frontend/src/hooks/useBle.tsx`'s
+    /// `prev.slice(-400)`) - no-op while `debug_log_enabled` is off, so
+    /// toggling the checkbox off also stops the memory cost, not just the
+    /// display.
+    fn push_debug_log(&mut self, line: String) {
+        if !self.debug_log_enabled {
+            return;
+        }
+        if self.debug_log.len() >= 400 {
+            self.debug_log.remove(0);
+        }
+        self.debug_log.push(line);
+    }
+
     fn connections_ui(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         header_bar(ui, |ui| {
@@ -734,6 +807,41 @@ impl ConsoleApp {
                     }
                     self.send_visualizer_update();
                 }
+            }
+        });
+    }
+
+    fn debug_log_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        header_bar(ui, |ui| {
+            ui.heading(t(lang, "nav.debugLog"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(t(lang, "debugLog.clear")).clicked() {
+                    self.debug_log.clear();
+                }
+                let mut enabled = self.debug_log_enabled;
+                if ui.checkbox(&mut enabled, t(lang, "debugLog.enable")).changed() {
+                    self.debug_log_enabled = enabled;
+                    // Nothing was being kept while off (push_debug_log() is a
+                    // no-op then) - also clear on turning it back on, so a
+                    // stale batch from a much earlier session doesn't sit
+                    // above the first fresh entry looking like it's live.
+                    if enabled {
+                        self.debug_log.clear();
+                    }
+                }
+            });
+        });
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t(lang, "debugLog.hint")).small().color(ui.visuals().weak_text_color()));
+        ui.add_space(8.0);
+        if self.debug_log.is_empty() {
+            ui.label(egui::RichText::new(t(lang, "debugLog.empty")).color(ui.visuals().weak_text_color()));
+            return;
+        }
+        egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+            for line in &self.debug_log {
+                ui.label(egui::RichText::new(line).monospace().small());
             }
         });
     }
@@ -1472,8 +1580,12 @@ impl eframe::App for ConsoleApp {
                     self.applying_update_since = None;
                     self.status = s;
                 }
-                CoreToUi::Status(s) => self.status = s,
+                CoreToUi::Status(s) => {
+                    self.push_debug_log(s.clone());
+                    self.status = s;
+                }
                 CoreToUi::WebhookToken(token) => self.webhook_token = Some(token),
+                CoreToUi::DebugLog(line) => self.push_debug_log(line),
             }
         }
 
@@ -1521,6 +1633,10 @@ impl eframe::App for ConsoleApp {
             if nav_button(ui, self.section == Section::Visualizer, t(lang, "nav.visualizer")) {
                 self.section = Section::Visualizer;
             }
+            ui.add_space(4.0);
+            if nav_button(ui, self.section == Section::DebugLog, t(lang, "nav.debugLog")) {
+                self.section = Section::DebugLog;
+            }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new(&self.status).small().color(ui.visuals().weak_text_color()));
@@ -1551,6 +1667,7 @@ impl eframe::App for ConsoleApp {
                 Section::Connections => self.connections_ui(ui),
                 Section::Rules => self.rules_ui(ui),
                 Section::Visualizer => self.visualizer_ui(ui),
+                Section::DebugLog => self.debug_log_ui(ui),
             });
         });
 
@@ -1690,6 +1807,8 @@ fn main() -> eframe::Result<()> {
                 visualizer_targets: HashSet::new(),
                 visualizer_gain: 4.0,
                 visualizer_unsupported: None,
+                debug_log_enabled: false,
+                debug_log: Vec::new(),
                 update_available: None,
                 applying_update: false,
                 applying_update_since: None,
