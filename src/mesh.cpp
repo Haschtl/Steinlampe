@@ -350,6 +350,29 @@ void failNetworkSetup(const String &reason)
     sendFeedback(String(F("[Mesh] Network identity setup failed: ")) + reason);
     netSetupStep = NET_SETUP_IDLE;
 }
+
+// One provisioning attempt in flight (meshProvisionAdd() -> link open ->
+// PROVISIONER_PROV_COMPLETE_EVT -> link close). Without tracking this, a
+// link that closed early (device out of reach, timeout, protocol failure)
+// produced no feedback at all and the app could only run into its own 30s
+// timeout. PROV_COMPLETE fires before the (successful) link close, so
+// "closed while not completed" == failed.
+bool provLinkPending = false;
+bool provLinkCompleted = false;
+
+const __FlashStringHelper *provCloseReasonText(uint8_t reason)
+{
+    // Mesh Profile 5.3.1.3.3 Link Close reasons
+    switch (reason)
+    {
+    case 0x01:
+        return F("the lamp didn't answer in time");
+    case 0x02:
+        return F("the lamp rejected or broke off provisioning");
+    default:
+        return F("link closed");
+    }
+}
 #endif
 
 void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_cb_param_t *param)
@@ -361,6 +384,15 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
         break;
     case ESP_BLE_MESH_NODE_PROV_ENABLE_COMP_EVT:
         ESP_LOGI(TAG, "provisioning enabled, err=%d", param->node_prov_enable_comp.err_code);
+        break;
+    // Node side of being provisioned by another lamp - logged so a stalled
+    // "add to mesh" can be told apart on the receiving lamp too ("nothing
+    // arrived" vs. "link opened, then broke off").
+    case ESP_BLE_MESH_NODE_PROV_LINK_OPEN_EVT:
+        sendFeedback(F("[Mesh] Another lamp is adding this one to its mesh..."));
+        break;
+    case ESP_BLE_MESH_NODE_PROV_LINK_CLOSE_EVT:
+        ESP_LOGI(TAG, "node provisioning link closed, reason=%d", param->node_prov_link_close.reason);
         break;
     case ESP_BLE_MESH_NODE_PROV_COMPLETE_EVT:
         ESP_LOGI(TAG, "provisioning complete - node is now part of a mesh");
@@ -447,8 +479,30 @@ void provisioningCallback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
                           param->provisioner_recv_unprov_adv_pkt.addr_type,
                           param->provisioner_recv_unprov_adv_pkt.rssi);
         break;
+    case ESP_BLE_MESH_PROVISIONER_ADD_UNPROV_DEV_COMP_EVT:
+        // esp_ble_mesh_provisioner_add_unprov_dev() only queues the request -
+        // its real result (e.g. no unicast address left) arrives here.
+        if (provLinkPending && param->provisioner_add_unprov_dev_comp.err_code != 0)
+        {
+            provLinkPending = false;
+            sendFeedback(String(F("[Mesh] Provisioning start failed: ")) +
+                         String(param->provisioner_add_unprov_dev_comp.err_code));
+        }
+        break;
+    case ESP_BLE_MESH_PROVISIONER_PROV_LINK_OPEN_EVT:
+        if (provLinkPending)
+            sendFeedback(F("[Mesh] Provisioning: connected to the lamp"));
+        break;
+    case ESP_BLE_MESH_PROVISIONER_PROV_LINK_CLOSE_EVT:
+        ESP_LOGI(TAG, "provisioner link closed, reason=%d", param->provisioner_prov_link_close.reason);
+        if (provLinkPending && !provLinkCompleted)
+            sendFeedback(String(F("[Mesh] Provisioning failed: ")) +
+                         provCloseReasonText(param->provisioner_prov_link_close.reason));
+        provLinkPending = false;
+        break;
     case ESP_BLE_MESH_PROVISIONER_PROV_COMPLETE_EVT:
         ESP_LOGI(TAG, "provisioner: node 0x%04x joined", param->provisioner_prov_complete.unicast_addr);
+        provLinkCompleted = true;
         beginNodeConfig(param->provisioner_prov_complete.unicast_addr);
         break;
     case ESP_BLE_MESH_PROVISIONER_ADD_LOCAL_APP_KEY_COMP_EVT:
@@ -1276,6 +1330,8 @@ bool meshProvisionAdd(uint8_t index, uint16_t group)
         sendFeedback(String(F("[Mesh] Provisioning start failed: ")) + String(err));
         return false;
     }
+    provLinkPending = true;
+    provLinkCompleted = false;
     sendFeedback(F("[Mesh] Provisioning..."));
     return true;
 }
