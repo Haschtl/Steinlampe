@@ -76,6 +76,13 @@ static const size_t TRUST_MAX = 12;
 static bool feedbackArmed = !Settings::FEEDBACK_NEEDS_HANDSHAKE;
 static String bleName = Settings::BLE_NAME_DEFAULT;
 static String btName = Settings::BT_NAME_DEFAULT;
+// Set once nimble_port_init() actually runs (startBle(), below) - before
+// that, ble_hs_synced() dereferences host state that doesn't exist yet.
+// Confirmed on real hardware: loadSettings() now calls setBleName() to
+// restore a persisted name, which runs well before setupCommunications()/
+// startBle() - without this guard that's an immediate boot-loop
+// LoadProhibited crash, not a graceful "not synced yet" false.
+static bool bleHostInitDone = false;
 static uint32_t bootMsComm = 0;
 static uint32_t lastBtActivityMs = 0;
 #if ENABLE_PAIR_GESTURE_CONFIRM
@@ -313,8 +320,10 @@ void setBleName(const String &name)
     // Live rename of advertisement can be flaky; store for next restart
     // either way. Only worth restarting advertising immediately when it's
     // actually our own classic advertisement running right now - see
-    // bleShouldAdvertiseClassic()'s own comment.
-    if (bleShouldAdvertiseClassic() && ble_hs_synced())
+    // bleShouldAdvertiseClassic()'s own comment. bleHostInitDone guards
+    // ble_hs_synced() itself from running before nimble_port_init() has -
+    // see its own declaration comment.
+    if (bleHostInitDone && bleShouldAdvertiseClassic() && ble_hs_synced())
     {
       ble_gap_adv_stop();
       startBleAdvertising();
@@ -1348,6 +1357,7 @@ void startBle()
   btStarted();
 
   ESP_ERROR_CHECK(nimble_port_init());
+  bleHostInitDone = true;
 
   ble_hs_cfg.reset_cb = bleOnReset;
   ble_hs_cfg.sync_cb = bleOnSync;
