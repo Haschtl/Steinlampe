@@ -1240,8 +1240,19 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
       lastBtActivityMs = millis();
       if (feedbackAllowed())
       {
+        // Over-the-air address + type and the identity it resolved to (if
+        // any) - a peer connecting with its public address vs. a private
+        // one behaves differently enough during pairing to matter when
+        // reading a log (see scripts/patch_nimble_smp_trace.py).
         Serial.print(F("[BLE] Verbindung (ungesichert): "));
-        Serial.println(addr);
+        Serial.print(addr);
+        Serial.print(F(" (ota_type="));
+        Serial.print(desc.peer_ota_addr.type);
+        Serial.print(F(" id="));
+        Serial.print(desc.peer_id_addr.type);
+        Serial.print(':');
+        Serial.print(bleAddrToString(desc.peer_id_addr));
+        Serial.println(')');
       }
       int secRc = ble_gap_security_initiate(event->connect.conn_handle);
       if (secRc != 0)
