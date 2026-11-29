@@ -144,6 +144,8 @@ bool meshRenameNode(uint16_t addr, const String &name);
 /// ..."): adds/updates/removes one entry. No-ops on the managing lamp.
 bool meshPeerUpsert(uint16_t addr, uint32_t id, const String &name);
 bool meshPeerForget(uint16_t addr);
+/// A member asked for the list ("mesh peer request") - the manager re-sends it.
+void meshPeerRequest();
 
 /// Listing of this lamp's persisted known nodes: a "[Mesh] Known nodes
 /// (<n>):" header line followed by exactly <n> "  NODE addr=0x.. uuid=..

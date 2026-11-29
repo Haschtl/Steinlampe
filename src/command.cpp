@@ -465,7 +465,11 @@ static void cmd_Mesh(const String &line, const String &lower)
         // rosterTick()): "peer <addr> <id> [<name...>]" | "peer forget <addr>"
         String rest = args.substring(5);
         rest.trim();
-        if (rest.startsWith("forget "))
+        if (rest == "request")
+        {
+            meshPeerRequest();
+        }
+        else if (rest.startsWith("forget "))
         {
             meshPeerForget((uint16_t)strtoul(rest.substring(7).c_str(), nullptr, 0));
         }

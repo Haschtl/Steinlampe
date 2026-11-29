@@ -873,6 +873,11 @@ bool renameKnownNodeByAddr(uint16_t addr, const String &rawName)
 constexpr uint32_t ROSTER_SEND_INTERVAL_MS = 400;
 int rosterSendNext = -1; // -1 idle; 0 = own entry; i = knownNodes[i - 1]
 uint32_t rosterSendDueMs = 0;
+// Member side: ask the manager for the list once after boot, so a member
+// that was off or freshly updated during the manager's broadcast doesn't
+// have to wait for the manager's next reboot.
+constexpr uint32_t ROSTER_REQUEST_DELAY_MS = 8000;
+uint32_t rosterRequestDueMs = 0; // 0 = nothing pending
 
 // Fills in an ID dropped as stale (see meshSetKnownNodesFromCsv()) from the
 // stack's own node table, which keeps the full UUID - manager only.
@@ -899,6 +904,12 @@ String peerLine(uint16_t addr, uint32_t id, const String &name)
 
 void rosterTick()
 {
+    if (rosterRequestDueMs != 0 && (int32_t)(millis() - rosterRequestDueMs) >= 0)
+    {
+        rosterRequestDueMs = 0;
+        if (vendorModels[0].keys[0] != ESP_BLE_MESH_KEY_UNUSED)
+            meshSendCommand(0xFFFF, F("mesh peer request"));
+    }
     if (rosterSendNext < 0 || (int32_t)(millis() - rosterSendDueMs) < 0)
         return;
     rosterSendDueMs = millis() + ROSTER_SEND_INTERVAL_MS;
@@ -1148,6 +1159,10 @@ void meshSetup()
         Serial.println(F("[Mesh] Provisioner role restored."));
         return;
     }
+#endif
+#if ENABLE_BLE_MESH_PROVISIONER
+    if (esp_ble_mesh_node_is_provisioned())
+        rosterRequestDueMs = millis() + ROSTER_REQUEST_DELAY_MS;
 #endif
     // Already a member with an AppKey (restored from NVS): make sure its
     // sending models are bound too - see selfBindSendingModels().
@@ -1593,6 +1608,12 @@ bool meshPeerUpsert(uint16_t addr, uint32_t id, const String &rawName)
     saveSettings();
     ESP_LOGI(TAG, "lamp list: 0x%04x = %s", addr, n->name);
     return true;
+}
+
+void meshPeerRequest()
+{
+    if (meshHasLocalKeys)
+        scheduleRosterSync(500);
 }
 
 bool meshPeerForget(uint16_t addr)
