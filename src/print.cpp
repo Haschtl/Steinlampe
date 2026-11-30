@@ -66,8 +66,16 @@ static void emitLiveState(const bool &force)
     key += '|';
     key += fmtF(lastAppliedLevel * 100.0f, 1);
 #if ENABLE_POTI
+    // Deadband, not rounding: a reading hovering at a rounding edge
+    // (0.835 -> 0.83/0.84) flipped the key on every jitter and sent a STATE
+    // about twice a second forever (seen on desk_lamp) - radio traffic,
+    // power and NimBLE buffers for nothing. Only a >= 1% move since the
+    // last reported value counts.
+    static float keyPoti = -1.0f;
+    if (keyPoti < 0.0f || fabsf(potiFiltered - keyPoti) >= 0.01f)
+        keyPoti = potiFiltered;
     key += '|';
-    key += fmtF(potiFiltered, 2);
+    key += fmtF(keyPoti, 2);
 #endif
     if (!force && key == liveStateLastKey)
     {
