@@ -151,3 +151,8 @@ CONFIG_BT_ALARM_MAX_NUM=100
 # "Connection attempt failed" for everyone until the lamp reboots. Seen on
 # desk_lamp after link drops (phone walking away, OTA supervision timeouts).
 CONFIG_BT_NIMBLE_HS_FLOW_CTRL=n
+
+# Up to 6 simultaneous BLE clients (app on several phones, Tasker, desktop
+# client, ...). Chip-specific controller limits live in
+# sdkconfig.defaults.esp32 / sdkconfig.defaults.esp32s3. ~1-2 KB RAM each.
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=6

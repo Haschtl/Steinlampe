@@ -1,0 +1,4 @@
+# Classic ESP32 (BTDM controller) - applied on top of sdkconfig.defaults for
+# this target only. Controller-side link limit to match
+# CONFIG_BT_NIMBLE_MAX_CONNECTIONS (sdkconfig.defaults).
+CONFIG_BTDM_CTRL_BLE_MAX_CONN=6

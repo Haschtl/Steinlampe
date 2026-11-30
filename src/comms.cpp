@@ -582,10 +582,9 @@ static constexpr uint32_t BLE_NOTIFY_INTERVAL_MS = 8;
 // thresholds (25s in useBle.tsx's isStale) even accounting for BLE
 // indicate-chunking delay under load.
 static constexpr uint32_t BLE_HEARTBEAT_INTERVAL_MS = 8000;
-// Matches CONFIG_BT_NIMBLE_MAX_CONNECTIONS (not overridden in this project's
-// sdkconfig, default 3). Keeps us from re-arming advertising once the
-// controller can't accept another BLE link anyway.
-static constexpr uint8_t BLE_MAX_CONCURRENT_CLIENTS = 3;
+// Follows CONFIG_BT_NIMBLE_MAX_CONNECTIONS (sdkconfig.defaults: 6). Keeps us
+// from re-arming advertising once the controller can't accept another link.
+static constexpr uint8_t BLE_MAX_CONCURRENT_CLIENTS = CONFIG_BT_NIMBLE_MAX_CONNECTIONS;
 // Tracks connected conn_handles - the native API has no single "list all
 // connected peers" helper the way NimBLEServer::getPeerDevices() did.
 static std::vector<uint16_t> bleConnHandles;

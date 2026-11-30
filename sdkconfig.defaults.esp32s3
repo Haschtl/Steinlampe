@@ -1,0 +1,4 @@
+# ESP32-S3 - applied on top of sdkconfig.defaults for this target only.
+# The controller counts advertising and scanning as "activities" too (Mesh
+# uses both), so 6 connections need 6 + 2 + headroom.
+CONFIG_BT_CTRL_BLE_MAX_ACT=10
