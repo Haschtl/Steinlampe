@@ -43,13 +43,20 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "store/config/ble_store_config.h"
 // Host-based privacy internals (resolving list + peer device records) - see
-// blePrivacyHeal(). Forced on for classic ESP32 by esp_nimble_cfg.h.
+// blePrivacyHeal(). Forced on for classic ESP32 by esp_nimble_cfg.h; other
+// chips (e.g. on_air's S3) resolve addresses in the controller instead, and
+// the private header only closes its extern "C" block when it's enabled.
+#if MYNEWT_VAL(BLE_HOST_BASED_PRIVACY)
+#define QL_HOST_PRIVACY 1
 #include "host/../../src/ble_hs_resolv_priv.h"
 extern "C" {
 void ble_hs_lock_nested(void);
 void ble_hs_unlock_nested(void);
 int ble_hs_pvcy_add_entry(const uint8_t *addr, uint8_t addr_type, const uint8_t *irk);
 }
+#else
+#define QL_HOST_PRIVACY 0
+#endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -856,6 +863,7 @@ static uint32_t blePrivacyRlRepairs = 0;
 static uint32_t blePrivacyRecRepairs = 0;
 static uint32_t blePrivacyLastRepairMs = 0;
 
+#if QL_HOST_PRIVACY
 static void swapIrk(uint8_t *dst, const uint8_t *src)
 {
   for (int i = 0; i < 16; ++i)
@@ -912,6 +920,9 @@ static int blePrivacyHeal()
   }
   return repaired;
 }
+#else
+static int blePrivacyHeal() { return 0; } // controller-based resolution, nothing to keep in sync
+#endif
 
 String blePrivacyReport()
 {
@@ -920,6 +931,10 @@ String blePrivacyReport()
                blePrivacyRecRepairs;
   if (blePrivacyLastRepairMs)
     out += String(F(" last_repair_s_ago=")) + ((millis() - blePrivacyLastRepairMs) / 1000);
+#if !QL_HOST_PRIVACY
+  out += F(" (host-based privacy off on this chip - the controller resolves addresses)");
+  return out;
+#else
   if (!bleHostInitDone || !ble_hs_synced())
     return out;
   ble_addr_t peers[BLE_MAX_BONDS];
@@ -944,6 +959,7 @@ String blePrivacyReport()
   out += String(F("\n  peer_records=")) + nrec;
   ble_hs_unlock_nested();
   return out;
+#endif
 }
 
 bool trustClearBleBonds()
