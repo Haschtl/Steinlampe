@@ -53,6 +53,8 @@ void trustListFeedback();
 // these two exist for diagnosing/clearing bonds directly (e.g. a "ghost"
 // bond from an aborted pairing, or a full reset via "trust ble bondsclear").
 String trustGetBleBondsCsv();
+/// Host-based privacy state per bond + repair counters (see comms.cpp's blePrivacyHeal()).
+String blePrivacyReport();
 bool trustClearBleBonds();
 #endif
 

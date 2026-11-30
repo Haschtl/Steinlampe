@@ -3170,6 +3170,13 @@ static void cmd_Trust(const String &line, const String &lower)
         trustListFeedback();
         return;
     }
+#if ENABLE_BLE
+    if (args.equalsIgnoreCase(F("ble privacy")))
+    {
+        sendFeedback(blePrivacyReport());
+        return;
+    }
+#endif
     // expect: trust <ble|bt> <add|del> <addr>, or trust ble bonds / trust ble clearbonds (no addr)
     int sp1 = args.indexOf(' ');
     int sp2 = sp1 >= 0 ? args.indexOf(' ', sp1 + 1) : -1;

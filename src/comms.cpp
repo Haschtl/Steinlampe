@@ -42,6 +42,14 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "store/config/ble_store_config.h"
+// Host-based privacy internals (resolving list + peer device records) - see
+// blePrivacyHeal(). Forced on for classic ESP32 by esp_nimble_cfg.h.
+#include "host/../../src/ble_hs_resolv_priv.h"
+extern "C" {
+void ble_hs_lock_nested(void);
+void ble_hs_unlock_nested(void);
+int ble_hs_pvcy_add_entry(const uint8_t *addr, uint8_t addr_type, const uint8_t *irk);
+}
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -825,6 +833,119 @@ String trustGetBleBondsCsv()
   return csv;
 }
 
+// ---------- Host-based privacy: keep phones with rotating addresses recognizable ----------
+// Phones connect with a resolvable private address (RPA) that rotates about
+// every 15 minutes. With host-based privacy (forced on for classic ESP32) the
+// NimBLE host maps it to the bonded identity using two in-RAM tables: the
+// resolving list (RL) and the "peer device records". If either lacks a bonded
+// peer, its RPA stays unresolved, the LTK lookup misses and the phone can't
+// re-encrypt - "Connection attempt failed" until the lamp reboots, while
+// devices with a fixed address (a PC) keep working.
+// Known way to lose them: a host reset/re-sync clears both tables
+// (ble_hs_pvcy_set_our_irk() -> ble_hs_resolv_list_clear_all()) but only the
+// RL is restored from the bond store (ble_hs_misc_restore_irks()); peer
+// records are loaded from NVS at boot only. And a peer record without an RL
+// entry gets deleted on the next connection ("RPA resolvable but RL doesn't
+// exist"). blePrivacyHeal() rebuilds missing entries from the bond store -
+// after every re-sync and once a minute - and counts what it had to repair,
+// so "ble privacy" shows whether (and why) it happened.
+static uint32_t bleHostResets = 0;
+static int bleLastResetReason = 0;
+static uint32_t bleSyncs = 0;
+static uint32_t blePrivacyRlRepairs = 0;
+static uint32_t blePrivacyRecRepairs = 0;
+static uint32_t blePrivacyLastRepairMs = 0;
+
+static void swapIrk(uint8_t *dst, const uint8_t *src)
+{
+  for (int i = 0; i < 16; ++i)
+    dst[i] = src[15 - i];
+}
+
+// Returns the number of entries repaired.
+static int blePrivacyHeal()
+{
+  if (!bleHostInitDone || !ble_hs_synced())
+    return 0;
+  ble_addr_t peers[BLE_MAX_BONDS];
+  int count = 0;
+  ble_store_util_bonded_peers(peers, &count, BLE_MAX_BONDS);
+  int repaired = 0;
+  for (int i = 0; i < count; ++i)
+  {
+    struct ble_store_key_sec key = {};
+    key.peer_addr = peers[i];
+    struct ble_store_value_sec sec = {};
+    if (ble_store_read_peer_sec(&key, &sec) != 0 || !sec.irk_present)
+      continue;
+    // RL first: a peer record without an RL entry gets deleted on use.
+    ble_hs_lock_nested();
+    bool rlMissing = ble_hs_resolv_list_find(sec.peer_addr.val) == nullptr;
+    ble_hs_unlock_nested();
+    if (rlMissing && ble_hs_pvcy_add_entry(sec.peer_addr.val, sec.peer_addr.type, sec.irk) == 0)
+    {
+      ++blePrivacyRlRepairs;
+      ++repaired;
+    }
+    ble_hs_lock_nested();
+    if (ble_rpa_find_peer_dev_rec(sec.peer_addr.val) == nullptr &&
+        ble_rpa_resolv_add_peer_rec(sec.peer_addr.val) == 0)
+    {
+      struct ble_hs_dev_records *rec = ble_rpa_find_peer_dev_rec(sec.peer_addr.val);
+      if (rec)
+      {
+        // Same layout ble_sm.c writes after pairing: byte-swapped IRK.
+        swapIrk(rec->peer_sec.irk, sec.irk);
+        rec->peer_sec.irk_present = 1;
+        rec->peer_sec.peer_addr = sec.peer_addr;
+        ++blePrivacyRecRepairs;
+        ++repaired;
+      }
+    }
+    ble_hs_unlock_nested();
+  }
+  if (repaired > 0)
+  {
+    blePrivacyLastRepairMs = millis();
+    Serial.print(F("[BLE] Privacy tables repaired: "));
+    Serial.println(repaired);
+  }
+  return repaired;
+}
+
+String blePrivacyReport()
+{
+  String out = String(F("[BLE] privacy: host_resets=")) + bleHostResets + F(" last_reason=") + bleLastResetReason +
+               F(" syncs=") + bleSyncs + F(" repairs_rl=") + blePrivacyRlRepairs + F(" repairs_rec=") +
+               blePrivacyRecRepairs;
+  if (blePrivacyLastRepairMs)
+    out += String(F(" last_repair_s_ago=")) + ((millis() - blePrivacyLastRepairMs) / 1000);
+  if (!bleHostInitDone || !ble_hs_synced())
+    return out;
+  ble_addr_t peers[BLE_MAX_BONDS];
+  int count = 0;
+  ble_store_util_bonded_peers(peers, &count, BLE_MAX_BONDS);
+  for (int i = 0; i < count; ++i)
+  {
+    struct ble_store_key_sec key = {};
+    key.peer_addr = peers[i];
+    struct ble_store_value_sec sec = {};
+    bool haveSec = ble_store_read_peer_sec(&key, &sec) == 0;
+    ble_hs_lock_nested();
+    bool inRl = ble_hs_resolv_list_find(peers[i].val) != nullptr;
+    bool hasRec = ble_rpa_find_peer_dev_rec(peers[i].val) != nullptr;
+    ble_hs_unlock_nested();
+    out += String(F("\n  BOND ")) + normalizeAddr(bleAddrToString(peers[i])) + F(" type=") + peers[i].type +
+           F(" irk=") + (haveSec && sec.irk_present ? 1 : 0) + F(" rl=") + (inRl ? 1 : 0) + F(" rec=") +
+           (hasRec ? 1 : 0);
+  }
+  ble_hs_lock_nested();
+  int nrec = ble_rpa_get_num_peer_dev_records();
+  out += String(F("\n  peer_records=")) + nrec;
+  ble_hs_unlock_nested();
+  return out;
+}
+
 bool trustClearBleBonds()
 {
   ble_addr_t peers[BLE_MAX_BONDS];
@@ -1402,6 +1523,8 @@ static void bleHostTask(void *param)
 
 static void bleOnReset(int reason)
 {
+  ++bleHostResets;
+  bleLastResetReason = reason;
   if (feedbackAllowed())
   {
     Serial.print(F("[BLE] Host reset, reason="));
@@ -1409,8 +1532,14 @@ static void bleOnReset(int reason)
   }
 }
 
+static uint32_t blePrivacyHealDueMs = 0;
+
 static void bleOnSync()
 {
+  ++bleSyncs;
+  // After a host reset the peer records are gone (see blePrivacyHeal()) -
+  // rebuild them right away, from the loop task.
+  blePrivacyHealDueMs = millis() + 1000;
   // Ensures a usable address is set up (classic ESP32 always has a factory
   // public BT MAC, so this is normally a no-op) before advertising, same
   // ordering as Espressif's own NimBLE examples.
@@ -1748,6 +1877,13 @@ static void maybeSleepBtSerial(uint32_t nowMs)
  */
 void pollCommunications()
 {
+#if ENABLE_BLE
+  if (blePrivacyHealDueMs != 0 && (int32_t)(millis() - blePrivacyHealDueMs) >= 0)
+  {
+    blePrivacyHealDueMs = millis() + 60000; // then once a minute
+    blePrivacyHeal();
+  }
+#endif
   while (Serial.available())
   {
     char c = (char)Serial.read();
