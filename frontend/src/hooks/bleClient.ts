@@ -35,7 +35,15 @@ export class BleDroppedAfterConnectError extends Error {
   }
 }
 
-export async function requestDevice(opts: { unfiltered?: boolean } = {}): Promise<BluetoothDevice> {
+export async function requestDevice(opts: { unfiltered?: boolean; name?: string } = {}): Promise<BluetoothDevice> {
+  if (opts.name) {
+    // One specific lamp (re-granting a remembered device the browser forgot):
+    // the chooser then lists just that lamp, one tap.
+    return navigator.bluetooth.requestDevice({
+      filters: [{ name: opts.name }],
+      optionalServices: [SERVICE],
+    });
+  }
   if (opts.unfiltered) {
     return navigator.bluetooth.requestDevice({
       acceptAllDevices: true,

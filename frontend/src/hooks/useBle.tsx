@@ -150,6 +150,45 @@ export function useBle(): BleApi {
   const lastDeviceIdRef = useRef<string | null>(localStorage.getItem('ql-last-device-id'));
   const knownDevicesRef = useRef<Record<string, string>>(JSON.parse(localStorage.getItem('ql-known-devices') || '{}'));
   const [knownDevices, setKnownDevices] = useState<Record<string, string>>(knownDevicesRef.current);
+  // id -> the lamp's advertised Bluetooth name. Chrome can drop a remembered
+  // device's permission and later hand out a *new* id for the same lamp; the
+  // advertised name is how a remembered entry finds its lamp again instead of
+  // failing ("Gerät nicht mehr verfügbar") and leaving a dead duplicate.
+  const knownBtNamesRef = useRef<Record<string, string>>(JSON.parse(localStorage.getItem('ql-known-device-btnames') || '{}'));
+
+  const saveKnown = useCallback(() => {
+    localStorage.setItem('ql-known-devices', JSON.stringify(knownDevicesRef.current));
+    localStorage.setItem('ql-known-device-btnames', JSON.stringify(knownBtNamesRef.current));
+    setKnownDevices({ ...knownDevicesRef.current });
+  }, []);
+
+  // Records a connected/granted device. Keeps a user-given name, and replaces
+  // any remembered entry for the same lamp under an id the browser no longer
+  // knows (`liveIds`) instead of adding a second one.
+  const rememberDevice = useCallback(
+    (dev: BluetoothDevice, liveIds?: Set<string>) => {
+      if (!dev.id) return;
+      const known = knownDevicesRef.current;
+      const btNames = knownBtNamesRef.current;
+      let friendly = known[dev.id];
+      for (const [oldId, oldName] of Object.entries(known)) {
+        if (oldId === dev.id) continue;
+        const sameLamp = dev.name && (btNames[oldId] === dev.name || (!btNames[oldId] && oldName === dev.name));
+        // Only entries the browser provably no longer knows - two lamps can share
+        // an advertised name (e.g. two "Quarzlampe"), and a live one must stay.
+        if (sameLamp && liveIds && !liveIds.has(oldId)) {
+          friendly = friendly || oldName;
+          delete known[oldId];
+          delete btNames[oldId];
+          if (lastDeviceIdRef.current === oldId) lastDeviceIdRef.current = dev.id;
+        }
+      }
+      known[dev.id] = friendly || dev.name || 'Quarzlampe';
+      if (dev.name) btNames[dev.id] = dev.name;
+      saveKnown();
+    },
+    [saveKnown],
+  );
   // tryReconnectLast()'s own "no known device yet, just try whatever the
   // browser already granted BLE permission for" fallback used to fire right
   // back after forgetDevice() cleared ql-last-device-id below - clearing it
@@ -162,8 +201,8 @@ export function useBle(): BleApi {
   const forgetDevice = useCallback((id: string) => {
     if (knownDevicesRef.current[id]) {
       delete knownDevicesRef.current[id];
-      localStorage.setItem('ql-known-devices', JSON.stringify(knownDevicesRef.current));
-      setKnownDevices({ ...knownDevicesRef.current });
+      delete knownBtNamesRef.current[id];
+      saveKnown();
     }
     // ql-last-device-id is a separate key tryReconnectLast() reads on its own -
     // forgetting a device left it untouched, so the app kept auto-reconnecting
@@ -189,14 +228,16 @@ export function useBle(): BleApi {
         .then((dev) => dev?.forget())
         .catch(() => {});
     }
-  }, []);
-  const renameDevice = useCallback((id: string, name: string) => {
-    if (!id) return;
-    const clean = name && name.trim().length > 0 ? name.trim() : 'Quarzlampe';
-    knownDevicesRef.current[id] = clean;
-    localStorage.setItem('ql-known-devices', JSON.stringify(knownDevicesRef.current));
-    setKnownDevices({ ...knownDevicesRef.current });
-  }, []);
+  }, [saveKnown]);
+  const renameDevice = useCallback(
+    (id: string, name: string) => {
+      if (!id) return;
+      const clean = name && name.trim().length > 0 ? name.trim() : 'Quarzlampe';
+      knownDevicesRef.current[id] = clean;
+      saveKnown();
+    },
+    [saveKnown],
+  );
 
   const pushLog = useCallback(
     (line: string) => {
@@ -511,12 +552,11 @@ export function useBle(): BleApi {
         setHasOtaData(!!otaChar);
         connectedAtRef.current = Date.now();
         await attachListeners(dev, cmdChar, statusChar);
+        const liveIds = navigator.bluetooth?.getDevices
+          ? new Set((await navigator.bluetooth.getDevices().catch(() => [] as BluetoothDevice[])).map((d) => d.id))
+          : undefined;
+        rememberDevice(dev, liveIds);
         const friendlyName = (dev.id && knownDevicesRef.current[dev.id]) || dev.name || 'Quarzlampe';
-        if (dev.id && !knownDevicesRef.current[dev.id]) {
-          knownDevicesRef.current[dev.id] = friendlyName;
-          localStorage.setItem('ql-known-devices', JSON.stringify(knownDevicesRef.current));
-          setKnownDevices({ ...knownDevicesRef.current });
-        }
 
         setStatus((s) => ({
           ...s,
@@ -529,11 +569,6 @@ export function useBle(): BleApi {
         if (dev.name) localStorage.setItem('ql-last-device-name', friendlyName);
         autoConnectAnyDisabledRef.current = false;
         localStorage.removeItem('ql-autoconnect-any-disabled');
-        if (dev.id) {
-          knownDevicesRef.current[dev.id] = dev.name || 'BLE';
-          localStorage.setItem('ql-known-devices', JSON.stringify(knownDevicesRef.current));
-          setKnownDevices({ ...knownDevicesRef.current });
-        }
         if (!silent) pushLog('Connected to ' + (dev.name || 'BLE'));
         await refreshStatus();
         // refreshStatus() swallows its own failures (logs + calls cleanup() internally instead
@@ -572,7 +607,7 @@ export function useBle(): BleApi {
         connectingRef.current = false;
       }
     },
-    [attachListeners, cleanup, pushLog, refreshStatus],
+    [attachListeners, cleanup, pushLog, refreshStatus, rememberDevice],
   );
 
   // Shared by the normal (service/name-filtered) connect and the "show all devices" retry
@@ -589,10 +624,6 @@ export function useBle(): BleApi {
       autoReconnectRetryDoneRef.current = false;
       try {
         const dev = await requestDevice({ unfiltered });
-        if (dev?.id) {
-          knownDevicesRef.current[dev.id] = dev.name || 'BLE';
-          localStorage.setItem('ql-known-devices', JSON.stringify(knownDevicesRef.current));
-        }
         await connectWithDevice(dev);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -682,11 +713,21 @@ export function useBle(): BleApi {
       if (!navigator.bluetooth?.getDevices) return;
       try {
         const devices = await navigator.bluetooth.getDevices();
-        const dev = devices.find((d) => d.id === id);
+        const btName = knownBtNamesRef.current[id] || knownDevicesRef.current[id];
+        // The browser may have dropped this id's permission and know the same lamp
+        // under a new one - find it by its advertised name; failing that, ask for
+        // that one lamp (this runs from the user's tap, so the chooser may open).
+        let dev = devices.find((d) => d.id === id) || (btName ? devices.find((d) => d.name === btName) : undefined);
+        if (!dev && btName) {
+          setStatus((s) => ({ ...s, connecting: true }));
+          dev = await requestDevice({ name: btName });
+        }
         if (!dev) {
           toast.error('Gerät nicht mehr verfügbar - bitte über "BLE verbinden" neu koppeln.');
+          setStatus((s) => ({ ...s, connecting: false }));
           return;
         }
+        if (dev.id !== id) rememberDevice(dev, new Set(devices.map((d) => d.id)));
         setStatus((s) => ({ ...s, connecting: true }));
         autoReconnectRetryDoneRef.current = false;
         await connectWithDevice(dev);
@@ -696,8 +737,24 @@ export function useBle(): BleApi {
         setStatus((s) => ({ ...s, connecting: false }));
       }
     },
-    [connectWithDevice, pushLog, setStatus],
+    [connectWithDevice, pushLog, rememberDevice, setStatus],
   );
+
+  // Once at startup: drop remembered entries the browser no longer knows when
+  // the same lamp is also remembered under an id it does know (the duplicates
+  // left by a re-grant before this was handled).
+  useEffect(() => {
+    if (!navigator.bluetooth?.getDevices) return;
+    navigator.bluetooth
+      .getDevices()
+      .then((devices) => {
+        const live = new Set(devices.map((d) => d.id));
+        devices.forEach((d) => {
+          if (d.id && knownDevicesRef.current[d.id]) rememberDevice(d, live);
+        });
+      })
+      .catch(() => undefined);
+  }, [rememberDevice]);
 
   useEffect(() => {
     return () => {
