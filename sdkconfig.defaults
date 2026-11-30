@@ -141,3 +141,13 @@ CONFIG_ARDUINO_LOOP_STACK_SIZE=16384
 # reasoning as CONFIG_ARDUINO_LOOP_STACK_SIZE above - cheap relative to
 # this chip's RAM.
 CONFIG_BT_ALARM_MAX_NUM=100
+
+# NimBLE host flow control off (ESP-IDF turns it on for classic ESP32 by
+# default). With it on, every abrupt disconnect while ACL data is still in a
+# host buffer loses that buffer's "completed packets" credit for good
+# ("ACL free: connection not found; flow credit may be lost"). Once the
+# controller's view of free host buffers reaches zero it stops passing any
+# incoming ACL data up: links still connect, but SMP/ATT never complete -
+# "Connection attempt failed" for everyone until the lamp reboots. Seen on
+# desk_lamp after link drops (phone walking away, OTA supervision timeouts).
+CONFIG_BT_NIMBLE_HS_FLOW_CTRL=n
