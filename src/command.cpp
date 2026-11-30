@@ -60,6 +60,7 @@ struct CommandEntry
 
 static void cmd_Help(const String &line, const String &lower);
 static void cmd_List(const String &line, const String &lower);
+static void cmd_Mem(const String &line, const String &lower);
 static void cmd_Quick(const String &line, const String &lower);
 static void cmd_GestList(const String &line, const String &lower);
 static void cmd_GestDefault(const String &line, const String &lower);
@@ -147,6 +148,7 @@ static void cmd_Calibrate(const String &line, const String &lower);
 static const CommandEntry COMMAND_TABLE[] = {
     {"help", CmdMatch::Exact, cmd_Help},
     {"list", CmdMatch::Exact, cmd_List},
+    {"mem", CmdMatch::Exact, cmd_Mem},
     {"quick", CmdMatch::Prefix, cmd_Quick},
     {"gest list", CmdMatch::Exact, cmd_GestList},
     {"gest", CmdMatch::Exact, cmd_GestList},
@@ -252,6 +254,11 @@ static const CommandEntry COMMAND_TABLE[] = {
 static void cmd_Help(const String &line, const String &lower)
 {
     printHelp();
+}
+
+static void cmd_Mem(const String &line, const String &lower)
+{
+    sendFeedback(memReport());
 }
 
 static void cmd_List(const String &line, const String &lower)

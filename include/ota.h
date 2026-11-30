@@ -33,6 +33,12 @@ bool otaBegin(size_t size, const String &md5Hex, const String &version);
 bool otaChunk(const String &base64Data);
 
 /**
+ * @brief Write raw firmware bytes (BLE OTA data characteristic) - same checks as otaChunk(),
+ * minus base64. Called on the NimBLE host task; thread-safe against the loop task.
+ */
+bool otaWriteBinary(const uint8_t *data, size_t len);
+
+/**
  * @brief Finish the OTA session: verifies size + MD5, and on success schedules a reboot into
  * the new firmware a short delay later (so the success ack reaches the client first).
  */

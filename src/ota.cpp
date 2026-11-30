@@ -7,6 +7,8 @@
 
 #include "comms.h"
 #include "persistence.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 bool otaActive = false;
 size_t otaExpectedSize = 0;
@@ -17,7 +19,19 @@ static String otaVersion;
 static uint32_t otaLastChunkMs = 0;
 static uint32_t otaRebootAtMs = 0;
 
-static const uint32_t OTA_TIMEOUT_MS = 15000;
+// Long enough for a client to reconnect and resume after the BLE link drops
+// mid-transfer (see otaBegin()) - drops happen on a mesh lamp that shares its
+// one radio between continuous mesh scanning and the connection.
+static const uint32_t OTA_TIMEOUT_MS = 60000;
+
+// Binary chunks are written from the NimBLE host task (otaWriteBinary()),
+// everything else runs on the loop task - one lock around the Update state.
+static SemaphoreHandle_t otaMutex = xSemaphoreCreateMutex();
+struct OtaLock
+{
+    OtaLock() { xSemaphoreTake(otaMutex, portMAX_DELAY); }
+    ~OtaLock() { xSemaphoreGive(otaMutex); }
+};
 
 // Sized for the largest chunk we accept (Serial/USB chunks are the bigger of the two transports,
 // see frontend/src/lib/ota.ts). Static (not stack) so a big chunk can't blow the loop task's stack.
@@ -40,13 +54,25 @@ static void otaFail(const String &reason)
     if (otaActive)
         Update.abort();
     otaReset();
+    bleSetOtaLinkParams(false);
     sendFeedback(String(F("[OTA] ")) + reason);
 }
 
 bool otaBegin(size_t size, const String &md5Hex, const String &version)
 {
+    OtaLock lock;
     if (otaActive)
     {
+        // Same image again = resume after a dropped connection: keep what's
+        // already written and tell the client where to continue.
+        if (size == otaExpectedSize && md5Hex.equalsIgnoreCase(otaExpectedMd5))
+        {
+            otaLastChunkMs = millis();
+            bleSetOtaLinkParams(true);
+            sendFeedback(String(F("[OTA] ready size=")) + String(size) + F(" version=") + version + F(" offset=") +
+                         String(otaReceivedSize));
+            return true;
+        }
         sendFeedback(F("[OTA] Already in progress, send 'ota abort' first"));
         return false;
     }
@@ -72,12 +98,43 @@ bool otaBegin(size_t size, const String &md5Hex, const String &version)
     otaExpectedMd5 = md5Hex;
     otaVersion = version;
     otaLastChunkMs = millis();
-    sendFeedback(String(F("[OTA] ready size=")) + String(size) + F(" version=") + version);
+    bleSetOtaLinkParams(true);
+    sendFeedback(String(F("[OTA] ready size=")) + String(size) + F(" version=") + version + F(" offset=0"));
     return true;
+}
+
+// Shared by the text (base64) and binary paths; caller holds the lock.
+static bool otaWriteBytes(const uint8_t *data, size_t len)
+{
+    if (otaReceivedSize + len > otaExpectedSize)
+    {
+        otaFail(F("Received more than expected size, aborted"));
+        return false;
+    }
+    size_t written = Update.write(const_cast<uint8_t *>(data), len);
+    if (written != len)
+    {
+        otaFail(String(F("Flash write failed: ")) + Update.errorString());
+        return false;
+    }
+    otaReceivedSize += written;
+    otaLastChunkMs = millis();
+    return true;
+}
+
+bool otaWriteBinary(const uint8_t *data, size_t len)
+{
+    OtaLock lock;
+    if (!otaActive)
+        return false;
+    if (len == 0)
+        return true;
+    return otaWriteBytes(data, len);
 }
 
 bool otaChunk(const String &base64Data)
 {
+    OtaLock lock;
     if (!otaActive)
     {
         sendFeedback(F("[OTA] Not active, send 'ota begin' first"));
@@ -98,24 +155,12 @@ bool otaChunk(const String &base64Data)
         otaFail(F("Bad base64 chunk, aborted"));
         return false;
     }
-    if (otaReceivedSize + (size_t)outLen > otaExpectedSize)
-    {
-        otaFail(F("Received more than expected size, aborted"));
-        return false;
-    }
-    size_t written = Update.write(otaDecodeBuf, (size_t)outLen);
-    if (written != (size_t)outLen)
-    {
-        otaFail(String(F("Flash write failed: ")) + Update.errorString());
-        return false;
-    }
-    otaReceivedSize += written;
-    otaLastChunkMs = millis();
-    return true;
+    return otaWriteBytes(otaDecodeBuf, (size_t)outLen);
 }
 
 bool otaEnd()
 {
+    OtaLock lock;
     if (!otaActive)
     {
         sendFeedback(F("[OTA] Not active"));
@@ -140,6 +185,7 @@ bool otaEnd()
 
 void otaAbort()
 {
+    OtaLock lock;
     if (!otaActive)
         return;
     otaFail(F("Aborted"));
@@ -148,9 +194,13 @@ void otaAbort()
 void otaLoop()
 {
     uint32_t now = millis();
-    if (otaActive && otaLastChunkMs > 0 && (now - otaLastChunkMs) > OTA_TIMEOUT_MS)
+    if (otaActive)
     {
-        otaFail(F("Timed out waiting for next chunk, aborted"));
+        OtaLock lock;
+        // millis() again under the lock - a chunk written meanwhile would
+        // make (now - otaLastChunkMs) underflow into a bogus timeout.
+        if (otaActive && otaLastChunkMs > 0 && (millis() - otaLastChunkMs) > OTA_TIMEOUT_MS)
+            otaFail(F("Timed out waiting for next chunk, aborted"));
     }
     if (otaRebootAtMs > 0 && (int32_t)(now - otaRebootAtMs) >= 0)
     {

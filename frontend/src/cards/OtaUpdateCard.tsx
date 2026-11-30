@@ -13,13 +13,19 @@ const SERIAL_CHUNK_BYTES = 4096;
 type Phase = 'idle' | 'checking' | 'up-to-date' | 'available' | 'confirm' | 'updating' | 'success' | 'error';
 
 export function OtaUpdateCard() {
-  const { status, sendCmd, sendCmdReliableSilent, transport, log } = useConnection();
+  const { status, sendCmd, sendCmdReliableSilent, sendOtaData, transport, log } = useConnection();
   const [manifest, setManifest] = useState<OtaManifest | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const logRef = useRef(log);
   logRef.current = log;
+  // Read through refs inside the (long) update loop: a reconnect replaces both.
+  const connectedRef = useRef(status.connected);
+  connectedRef.current = status.connected;
+  const sendOtaDataRef = useRef(sendOtaData);
+  sendOtaDataRef.current = sendOtaData;
+  const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
     setPhase('checking');
@@ -50,17 +56,45 @@ export function OtaUpdateCard() {
       const waitForLine = createLineWaiter(() => logRef.current);
       const chunkSize = transport === 'ble' ? BLE_CHUNK_BYTES : SERIAL_CHUNK_BYTES;
       const sendChunk = transport === 'ble' ? sendCmdReliableSilent : sendCmd;
-      await runOtaUpdate({
-        bytes,
-        md5: entry.md5,
-        version: entry.version,
-        chunkSize,
-        sendCmd,
-        sendChunk,
-        waitForLine,
-        logLength: () => logRef.current.length,
-        onProgress: ({ sentBytes, totalBytes }) => setProgress(Math.round((sentBytes / totalBytes) * 100)),
-      });
+      const waitUntil = async (cond: () => boolean, ms: number) => {
+        const t0 = Date.now();
+        while (!cond()) {
+          if (Date.now() - t0 > ms) return false;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        return true;
+      };
+      // A BLE link can drop mid-transfer (the lamp shares one radio between mesh and
+      // the connection). The lamp keeps the session for 60 s; once the app has
+      // reconnected, "ota begin" again resumes where it stopped (offset=N).
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await runOtaUpdate({
+            bytes,
+            md5: entry.md5,
+            version: entry.version,
+            chunkSize,
+            sendCmd,
+            sendChunk,
+            waitForLine,
+            logLength: () => logRef.current.length,
+            onProgress: ({ sentBytes, totalBytes }) => setProgress(Math.round((sentBytes / totalBytes) * 100)),
+            // Lamps with the binary OTA characteristic: raw 500-byte writes (fits the 517 MTU
+            // the firmware negotiates) instead of 180-byte base64 commands.
+            sendBinary: transport === 'ble' ? (b) => sendOtaDataRef.current!(b) : null,
+            binaryChunkSize: 500,
+          });
+          break;
+        } catch (e) {
+          // Only a lost link is worth retrying - a refusal from the lamp isn't.
+          const linkLost = transport === 'ble' && !(await waitUntil(() => connectedRef.current, 1500));
+          if (!linkLost || attempt >= 5) throw e;
+          setReconnecting(true);
+          const back = await waitUntil(() => connectedRef.current && !!sendOtaDataRef.current, 50000);
+          setReconnecting(false);
+          if (!back) throw e;
+        }
+      }
       setPhase('success');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -132,7 +166,13 @@ export function OtaUpdateCard() {
             </div>
             <p className="flex items-center gap-1.5 text-xs text-muted">
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              <Trans k="label.otaUploading">Uploading</Trans> {progress}%
+              {reconnecting ? (
+                <Trans k="label.otaReconnecting">Connection lost - reconnecting, the update continues where it stopped</Trans>
+              ) : (
+                <>
+                  <Trans k="label.otaUploading">Uploading</Trans> {progress}%
+                </>
+              )}
             </p>
           </div>
         )}

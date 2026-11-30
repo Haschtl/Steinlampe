@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'react-toastify';
-import { BleDroppedAfterConnectError, connectDevice, disconnectDevice, readLines, requestDevice, subscribeToLines, writeLine, writeLineWithResponse } from './bleClient';
+import {
+  BleDroppedAfterConnectError,
+  connectDevice,
+  disconnectDevice,
+  readLines,
+  requestDevice,
+  subscribeToLines,
+  writeBytesWithResponse,
+  writeLine,
+  writeLineWithResponse,
+} from './bleClient';
 import { DeviceStatus, parseStatusLine } from './status';
 
 type LogEntry = { ts: number; line: string };
@@ -53,6 +63,7 @@ type BleApi = {
   sendCmd: (cmd: string) => Promise<void>;
   sendCmdReliable: (cmd: string) => Promise<void>;
   sendCmdReliableSilent: (cmd: string) => Promise<void>;
+  sendOtaData: ((bytes: Uint8Array) => Promise<void>) | null;
 };
 
 export function useBle(): BleApi {
@@ -77,6 +88,10 @@ export function useBle(): BleApi {
 
   const cmdCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
   const statusCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
+  const otaCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
+  // Whether the connected lamp has the binary OTA data characteristic (state, not just
+  // the ref, so consumers re-render when it becomes known).
+  const [hasOtaData, setHasOtaData] = useState(false);
   const deviceRef = useRef<BluetoothDevice | null>(null);
   const connectingRef = useRef(false);
   // Timestamp connectingRef last became true. connectWithDevice()'s guard
@@ -296,6 +311,11 @@ export function useBle(): BleApi {
     await writeLineWithResponse(cmdCharRef.current, cmd);
   }, []);
 
+  // Binary OTA data (see bleClient's writeBytesWithResponse) - silent like the above.
+  const sendOtaData = useCallback(async (bytes: Uint8Array) => {
+    await writeBytesWithResponse(otaCharRef.current, bytes);
+  }, []);
+
   // Waits for the GATT write response instead of firing-and-forgetting - see
   // writeLineWithResponse. Logs on success same as sendCmd, unlike the silent
   // variant above.
@@ -416,6 +436,8 @@ export function useBle(): BleApi {
     statusEverReadyRef.current = false;
     cmdCharRef.current = null;
     statusCharRef.current = null;
+    otaCharRef.current = null;
+    setHasOtaData(false);
     // Full replace, not a spread-merge - see INITIAL_STATUS's own comment on
     // why a hand-picked partial reset kept leaking the previous lamp's
     // fields into the next connection.
@@ -482,9 +504,11 @@ export function useBle(): BleApi {
       connectingSinceRef.current = Date.now();
       deviceRef.current = dev;
       try {
-        const { cmdChar, statusChar } = await connectDevice(dev);
+        const { cmdChar, statusChar, otaChar } = await connectDevice(dev);
         cmdCharRef.current = cmdChar;
         statusCharRef.current = statusChar;
+        otaCharRef.current = otaChar;
+        setHasOtaData(!!otaChar);
         connectedAtRef.current = Date.now();
         await attachListeners(dev, cmdChar, statusChar);
         const friendlyName = (dev.id && knownDevicesRef.current[dev.id]) || dev.name || 'Quarzlampe';
@@ -522,6 +546,10 @@ export function useBle(): BleApi {
         // status snapshot above for the shared BLE notify queue/characteristic.
         setStatus((s) => ({ ...s, statusReady: true }));
         statusEverReadyRef.current = true;
+        // A reconnect that actually worked re-arms the single auto-retry, so the
+        // next unexpected drop (e.g. a second one during a firmware update) is
+        // retried too - still at most one retry per drop, never a loop.
+        autoReconnectRetryDoneRef.current = false;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         const lower = msg.toLowerCase();
@@ -711,8 +739,11 @@ export function useBle(): BleApi {
       sendCmd,
       sendCmdReliable,
       sendCmdReliableSilent,
+      sendOtaData: hasOtaData ? sendOtaData : null,
     }),
     [
+      hasOtaData,
+      sendOtaData,
       autoReconnect,
       autoReconnectState,
       autoReconnectDeviceName,

@@ -1,6 +1,8 @@
 const SERVICE = 'd94d86d7-1eaf-47a4-9d1e-7a90bf34e66b';
 const CMD_CHAR = '4bb5047d-0d8b-4c5e-81cd-6fb5c0d1d1f7';
 const STATUS_CHAR = 'c5ad78b6-9b77-4a96-9a42-8e6e9a40c123';
+// Raw firmware bytes during OTA (firmware with the binary OTA path only - see src/comms.cpp).
+const OTA_DATA_CHAR = '7c3e9f12-4a8b-4d61-b5e2-9f0a6c1d8e47';
 // Standard BLE Mesh SIG service UUIDs - present in a mesh-enabled lamp's scan response
 // regardless of its (user-customizable, so not reliably name-filterable) device name.
 // Provisioning (0x1827) covers an unprovisioned node; Proxy (0x1828) covers one that's
@@ -14,6 +16,8 @@ export type BleHandles = {
   device: BluetoothDevice;
   cmdChar: BluetoothRemoteGATTCharacteristic;
   statusChar: BluetoothRemoteGATTCharacteristic;
+  /** null on older firmware - OTA then falls back to "ota chunk <base64>" commands. */
+  otaChar: BluetoothRemoteGATTCharacteristic | null;
 };
 
 export type LineHandler = (line: string) => void;
@@ -115,7 +119,8 @@ export async function connectDevice(device: BluetoothDevice): Promise<BleHandles
   }
   const cmdChar = await svc.getCharacteristic(CMD_CHAR);
   const statusChar = await svc.getCharacteristic(STATUS_CHAR);
-  return { device, cmdChar, statusChar };
+  const otaChar = await svc.getCharacteristic(OTA_DATA_CHAR).catch(() => null);
+  return { device, cmdChar, statusChar, otaChar };
 }
 
 // Android's Web Bluetooth stack allows only one GATT operation in flight per
@@ -208,6 +213,14 @@ export async function writeLineWithResponse(
   await enqueueGatt(() =>
     char.writeValueWithResponse(new TextEncoder().encode(line.endsWith('\n') ? line : line + '\n')),
   );
+}
+
+/** Raw bytes with a GATT write response - the binary OTA path's flow control (the lamp
+ * writes each chunk to flash before it answers). */
+export async function writeBytesWithResponse(char: BluetoothRemoteGATTCharacteristic | null, bytes: Uint8Array): Promise<void> {
+  if (!char) throw new Error('Not connected');
+  // Copy into a plain ArrayBuffer-backed view (a subarray may sit on a larger/shared buffer).
+  await enqueueGatt(() => char.writeValueWithResponse(new Uint8Array(bytes)));
 }
 
 export function disconnectDevice(device: BluetoothDevice | null) {

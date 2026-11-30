@@ -1,6 +1,7 @@
 #include "comms.h"
 
 #include "cmdqueue.h"
+#include "ota.h"
 #include "lamp_config.h"
 #include "lamp_settings.h"
 #include "print.h"
@@ -962,6 +963,49 @@ String blePrivacyReport()
 #endif
 }
 
+#endif // ENABLE_BLE (reopened below)
+
+// "mem": heap + NimBLE buffer pool, for sizing decisions (see the msys
+// block counts in sdkconfig.defaults) and spotting exhaustion/leaks.
+// OTA link tuning: while firmware is streaming in, ask the central for short
+// connection intervals (7.5-15 ms, ~10x more write round trips per second)
+// and a 6 s supervision timeout. The latter matters most: erasing a flash
+// sector can stall the lamp for hundreds of ms, and BlueZ's default 420 ms
+// supervision timeout then dropped the link mid-update (reproducibly at
+// ~18% of the image on desk_lamp). Back to relaxed values afterwards.
+void bleSetOtaLinkParams(bool ota)
+{
+#if ENABLE_BLE
+  if (!bleHostInitDone || !ble_hs_synced())
+    return;
+  struct ble_gap_upd_params p = {};
+  p.itvl_min = ota ? 6 : 24;            // x1.25 ms
+  p.itvl_max = ota ? 12 : 40;
+  p.latency = 0;
+  p.supervision_timeout = ota ? 600 : 400; // x10 ms
+  for (uint16_t h : bleConnHandles)
+  {
+    int rc = ble_gap_update_params(h, &p);
+    if (rc != 0)
+      Serial.printf("[BLE] conn param update conn=%u rc=%d\n", h, rc);
+  }
+#else
+  (void)ota;
+#endif
+}
+
+String memReport()
+{
+  String out = String(F("MEM|heap_free=")) + heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) +
+               F("|heap_min=") + heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) +
+               F("|heap_largest=") + heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#if ENABLE_BLE
+  out += String(F("|msys_free=")) + os_msys_num_free() + '/' + os_msys_count();
+#endif
+  return out;
+}
+
+#if ENABLE_BLE
 bool trustClearBleBonds()
 {
   ble_addr_t peers[BLE_MAX_BONDS];
@@ -1013,6 +1057,7 @@ static void resetBleCommandBuffer()
 
 static ble_uuid128_t bleServiceUuid;
 static ble_uuid128_t bleCommandCharUuid;
+static ble_uuid128_t bleOtaDataCharUuid;
 static ble_uuid128_t bleStatusCharUuid;
 
 // Decides whether `connHandle` is currently authorized to issue commands,
@@ -1165,6 +1210,51 @@ static int bleStatusAccessCb(uint16_t conn_handle, uint16_t attr_handle,
   return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
+#if ENABLE_OTA
+// Raw firmware bytes during an OTA session ("ota begin" / "ota end" stay on
+// the command characteristic). Write WITH response on purpose: the bytes go
+// straight to flash in this callback before the ATT response is sent, so the
+// client can never get ahead of the lamp - natural flow control, and no way
+// to exhaust the small NimBLE buffer pool the way pipelining large text
+// writes did. Binary (no base64) at full MTU: roughly 8x fewer round trips
+// than the old 180-byte "ota chunk <base64>" commands.
+static uint16_t bleOtaDataCharHandle = 0;
+
+static int bleOtaDataAccessCb(uint16_t conn_handle, uint16_t attr_handle,
+                              struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+  (void)attr_handle;
+  (void)arg;
+  if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
+    return 0;
+  if (!authorizeBleConn(conn_handle))
+  {
+    Serial.println(F("[OTA] data write refused: connection not authorized"));
+    return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+  }
+  static uint8_t buf[600]; // host task only - one write at a time
+  uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+  if (len > sizeof(buf))
+  {
+    Serial.printf("[OTA] data write refused: %u bytes too long\n", len);
+    return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+  }
+  if (os_mbuf_copydata(ctxt->om, 0, len, buf) != 0)
+  {
+    Serial.println(F("[OTA] data write refused: mbuf copy failed"));
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+  lastBtActivityMs = millis();
+  if (!otaWriteBinary(buf, len))
+  {
+    Serial.printf("[OTA] data write refused: session not active or flash write failed (%u bytes at %u)\n", len,
+                  (unsigned)otaReceivedSize);
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+  return 0;
+}
+#endif
+
 static struct ble_gatt_chr_def bleSvcChars[] = {
     {
         .uuid = &bleCommandCharUuid.u,
@@ -1207,6 +1297,16 @@ static struct ble_gatt_chr_def bleSvcChars[] = {
         .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_INDICATE,
         .val_handle = &bleStatusCharHandle,
     },
+#if ENABLE_OTA
+    {
+        // Appended last so the command/status handles stay where bonded
+        // phones' GATT caches expect them.
+        .uuid = &bleOtaDataCharUuid.u,
+        .access_cb = bleOtaDataAccessCb,
+        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+        .val_handle = &bleOtaDataCharHandle,
+    },
+#endif
     {0},
 };
 
@@ -1437,7 +1537,10 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
     if (feedbackAllowed())
     {
       Serial.print(F("[BLE] Getrennt: "));
-      Serial.println(addr);
+      Serial.print(addr);
+      // HCI reasons arrive as 0x2xx (BLE_HS_ERR_HCI_BASE + code): 0x208 =
+      // supervision timeout, 0x213 = remote user terminated, 0x216 = local host.
+      Serial.printf(" (reason=0x%x)\n", event->disconnect.reason);
     }
     bleLastAddr = addr;
     resetBleCommandBuffer();
@@ -1656,6 +1759,7 @@ void startBle()
   bleServiceUuid = uuid128FromString(Settings::BLE_SERVICE_UUID);
   bleCommandCharUuid = uuid128FromString(Settings::BLE_COMMAND_CHAR_UUID);
   bleStatusCharUuid = uuid128FromString(Settings::BLE_STATUS_CHAR_UUID);
+  bleOtaDataCharUuid = uuid128FromString(Settings::BLE_OTA_DATA_CHAR_UUID);
 
   int rc = ble_gatts_count_cfg(bleGattSvcs);
   ESP_ERROR_CHECK(rc == 0 ? ESP_OK : ESP_FAIL);

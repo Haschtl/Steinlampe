@@ -28,6 +28,7 @@ constexpr const char *BT_NAME_DEFAULT = "Superduperlampe-SPP";
 constexpr const char *BLE_SERVICE_UUID = "d94d86d7-1eaf-47a4-9d1e-7a90bf34e66b";
 constexpr const char *BLE_COMMAND_CHAR_UUID = "4bb5047d-0d8b-4c5e-81cd-6fb5c0d1d1f7";
 constexpr const char *BLE_STATUS_CHAR_UUID = "c5ad78b6-9b77-4a96-9a42-8e6e9a40c123"; ///< Read/Notify current status snapshot
+constexpr const char *BLE_OTA_DATA_CHAR_UUID = "7c3e9f12-4a8b-4d61-b5e2-9f0a6c1d8e47"; ///< Write: raw firmware bytes during an OTA session
 
 // ---- Defaults ----
 constexpr float DEFAULT_BRIGHTNESS = 0.7f;     ///< Used on first boot if no NVS value

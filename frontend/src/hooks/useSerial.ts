@@ -21,6 +21,7 @@ type SerialApi = {
   sendCmd: (cmd: string) => Promise<void>;
   sendCmdReliable: (cmd: string) => Promise<void>;
   sendCmdReliableSilent: (cmd: string) => Promise<void>;
+  sendOtaData: ((bytes: Uint8Array) => Promise<void>) | null;
 };
 
 export function useSerial(): SerialApi {
@@ -268,6 +269,7 @@ export function useSerial(): SerialApi {
       // OtaUpdateCard only picks the *Silent variant for the BLE transport anyway.
       sendCmdReliable: sendCmd,
       sendCmdReliableSilent: sendCmd,
+      sendOtaData: null,
     }),
     [connect, disconnect, filterParsed, forgetSerial, knownSerials, liveLog, log, refreshStatus, sendCmd, setFilterParsed, setLogPublic, status],
   );

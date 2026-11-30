@@ -35,6 +35,8 @@ type ConnectionContextValue = {
   sendCmd: (cmd: string) => Promise<void>;
   sendCmdReliable: (cmd: string) => Promise<void>;
   sendCmdReliableSilent: (cmd: string) => Promise<void>;
+  /** Binary OTA data channel - null over serial or on firmware without it. */
+  sendOtaData: ((bytes: Uint8Array) => Promise<void>) | null;
   refreshStatus: () => Promise<void>;
 };
 
@@ -128,6 +130,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       sendCmd: active.sendCmd,
       sendCmdReliable: active.sendCmdReliable,
       sendCmdReliableSilent: active.sendCmdReliableSilent,
+      sendOtaData: active.sendOtaData,
       refreshStatus: active.refreshStatus,
     };
   }, [ble, serial, transport, devLogVisible]);

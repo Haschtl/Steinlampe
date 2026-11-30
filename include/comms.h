@@ -58,6 +58,12 @@ String blePrivacyReport();
 bool trustClearBleBonds();
 #endif
 
+// Available in every build (no-ops / heap only without BLE).
+/// MEM|heap_free=..|heap_min=..|heap_largest=..|msys_free=<free>/<total>
+String memReport();
+/// Fast intervals + long supervision timeout while an OTA streams in (see comms.cpp).
+void bleSetOtaLinkParams(bool ota);
+
 /**
  * @brief Confirm a pending BT-Classic and/or BLE pairing via a hardware gesture (switch/poti).
  */

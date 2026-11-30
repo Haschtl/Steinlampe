@@ -83,8 +83,13 @@ export async function runOtaUpdate(opts: {
   waitForLine: (predicate: (line: string) => boolean, sinceIndex: number, timeoutMs?: number) => Promise<string>;
   logLength: () => number;
   onProgress?: (p: OtaProgress) => void;
+  /** Binary data channel (BLE OTA data characteristic); when set, chunks go out raw
+   * in `binaryChunkSize` pieces instead of "ota chunk <base64>" commands. */
+  sendBinary?: ((bytes: Uint8Array) => Promise<void>) | null;
+  binaryChunkSize?: number;
 }): Promise<void> {
-  const { bytes, md5, version, chunkSize, sendCmd, sendChunk, waitForLine, logLength, onProgress } = opts;
+  const { bytes, md5, version, chunkSize, sendCmd, sendChunk, waitForLine, logLength, onProgress, sendBinary, binaryChunkSize = 500 } =
+    opts;
   const data = new Uint8Array(bytes);
 
   let since = logLength();
@@ -94,9 +99,14 @@ export async function runOtaUpdate(opts: {
     throw new Error(beginReply.replace(/^\[OTA\]\s*/, ''));
   }
 
-  for (let offset = 0; offset < data.length; offset += chunkSize) {
-    const slice = data.subarray(offset, offset + chunkSize);
-    await sendChunk(`ota chunk ${bytesToBase64(slice)}`);
+  // "offset=N": the lamp already has the first N bytes of this exact image
+  // (same size + MD5) from an attempt whose connection dropped - continue there.
+  const resumeAt = parseInt(beginReply.match(/offset=(\d+)/)?.[1] ?? '0', 10);
+  const step = sendBinary ? binaryChunkSize : chunkSize;
+  for (let offset = resumeAt; offset < data.length; offset += step) {
+    const slice = data.subarray(offset, offset + step);
+    if (sendBinary) await sendBinary(slice);
+    else await sendChunk(`ota chunk ${bytesToBase64(slice)}`);
     onProgress?.({ sentBytes: Math.min(offset + slice.length, data.length), totalBytes: data.length });
   }
 
