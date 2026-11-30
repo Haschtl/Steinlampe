@@ -1022,6 +1022,12 @@ bool trustClearBleBonds()
 // (no trailing '\n' in the first one) is reassembled instead of being dispatched truncated.
 // Only ever touched from the main loop (see pollCommunications) - never from the access callback.
 static String bufferBle;
+// A command normally ends at '\n'. Simple writers (e.g. a Tasker BLE-write
+// plugin sending "on") don't send one - after this much quiet the buffered
+// bytes count as a complete command. Our app/desktop client always send '\n';
+// a command they split across several writes arrives within milliseconds.
+static constexpr uint32_t BLE_LINE_IDLE_MS = 400;
+static uint32_t bleRxLastMs = 0;
 
 // Raw bytes handed off from the GATT access callback to the main loop. That
 // callback runs on the NimBLE host task, which has a small internal stack;
@@ -1166,7 +1172,12 @@ static int bleCommandAccessCb(uint16_t conn_handle, uint16_t attr_handle,
   (void)arg;
   if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
     return 0;
-  authorizeBleConn(conn_handle);
+  // Refuse - don't just log - a write from a connection that isn't trusted.
+  // The verdict used to be ignored here: an unknown device could pair (Just
+  // Works needs no confirmation), write one command, and have it executed
+  // before authorizeBleConn()'s disconnect took effect.
+  if (!authorizeBleConn(conn_handle))
+    return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
   uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
   if (len == 0)
     return 0;
@@ -2120,8 +2131,11 @@ void pollCommunications()
     {
       for (size_t i = 0; i < chunk.length(); i++)
         processInputChar(bufferBle, chunk[i], CmdSource::Ble);
+      bleRxLastMs = millis();
     }
   }
+  if (bufferBle.length() && (millis() - bleRxLastMs) > BLE_LINE_IDLE_MS)
+    processInputChar(bufferBle, '\n', CmdSource::Ble); // see BLE_LINE_IDLE_MS
   flushBleNotification();
 #endif
   // Every producer for this tick (Serial/BLE above, plus any Mesh/BLE-MIDI/
