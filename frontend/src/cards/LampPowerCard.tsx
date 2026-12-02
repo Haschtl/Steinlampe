@@ -156,7 +156,12 @@ export function LampPowerCard() {
     ? `${patternLabel(status.currentPattern, status.patternName)}`
     : '';
 
+  // Only animate while there's something to animate - with the lamp off (or
+  // no pattern) the simulated energy is a constant 0, and this loop used to
+  // re-render the whole card every frame for the entire session regardless.
+  const animating = lampOn && !!status.currentPattern;
   useEffect(() => {
+    if (!animating) return;
     let raf: number;
     let last = 0;
     const loop = (t: number) => {
@@ -168,7 +173,7 @@ export function LampPowerCard() {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [animating]);
 
   useEffect(() => {
     if (typeof status.patternElapsedMs === 'number') {
@@ -187,7 +192,9 @@ export function LampPowerCard() {
   const [energy, setEnergy] = useState(0);
 
   useEffect(() => {
-    if (!fade) {
+    // Fade smoothing steps once per animation tick; without ticks (lamp off)
+    // a single step would leave the glow stuck part-way, so jump instead.
+    if (!fade || !animating) {
       setEnergy(adjustedEnergy);
       return;
     }
@@ -196,7 +203,7 @@ export function LampPowerCard() {
       const alpha = Math.min(1, 50 / (base * fade));
       return prev + (adjustedEnergy - prev) * alpha;
     });
-  }, [adjustedEnergy, fade]);
+  }, [adjustedEnergy, fade, animating]);
 
   const handleBrightness = (value: number) => {
     editBrightness(Math.min(100, Math.max(1, Math.round(value))));

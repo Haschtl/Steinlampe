@@ -35,7 +35,10 @@ export function PatternPalette({ open, setOpen, multi = false, selected = [], on
   const energyCache = useRef<Record<string, number>>({});
   const [patternAnchor, setPatternAnchor] = useState(0);
 
+  // Previews only animate while the dialog is open - this component is
+  // mounted (closed) on several cards at once.
   useEffect(() => {
+    if (!open) return;
     let raf: number;
     let last = 0;
     const loop = (t: number) => {
@@ -47,7 +50,7 @@ export function PatternPalette({ open, setOpen, multi = false, selected = [], on
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [open]);
 
   useEffect(() => {
     if (typeof status.patternElapsedMs === 'number') {
