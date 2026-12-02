@@ -3,14 +3,15 @@
 //! already made" note on why BLE ownership moved there instead of the
 //! console.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use btleplug::api::{Central, CentralEvent, CentralState, Manager as _, Peripheral as _, ScanFilter};
-use btleplug::platform::{Adapter, Manager, Peripheral};
-use tokio::sync::{mpsc, watch, Mutex};
+use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
+use futures::StreamExt;
+use tokio::sync::{broadcast, mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
 
 use crate::ipc::server::DaemonState;
@@ -38,10 +39,29 @@ pub struct LampHandle {
     join: JoinHandle<()>,
 }
 
+/// Everything a scan needs, cheap to clone - taken from `LampManager::
+/// scanner()` under `DaemonState`'s lock, then used *without* it (see
+/// `scan_for_lamps`).
+#[derive(Clone)]
+pub struct Scanner {
+    adapter: Adapter,
+    events: broadcast::Sender<CentralEvent>,
+}
+
+/// Room for a burst of advertisement updates between two polls of a
+/// subscriber; a subscriber that still falls behind just skips ahead
+/// (see the `Lagged` handling in `scan_for_lamps`).
+const EVENT_BUFFER: usize = 1024;
+
 pub struct LampManager {
     adapter: Adapter,
+    /// The adapter's one `events()` stream, fanned out to every interested
+    /// task. Subscribed once for the daemon's lifetime instead of per scan:
+    /// on Linux, dropping an `events()` stream sometimes panics inside
+    /// `bluez-async`'s cleanup task ("No match with that id found").
+    events: broadcast::Sender<CentralEvent>,
     lamps: HashMap<String, LampHandle>,
-    /// Peripherals seen by the most recent `scan()`, keyed by lamp_key, so
+    /// Peripherals found by scans (`record_scanned`), keyed by lamp_key, so
     /// `connect_by_key` (driven by an IPC request that only carries the
     /// key) can look the real handle back up.
     scanned: HashMap<String, Peripheral>,
@@ -82,17 +102,22 @@ impl LampManager {
             .into_iter()
             .map(|k| (k.lamp_key, k.name))
             .collect();
-        Ok(Self { adapter, lamps: HashMap::new(), scanned: HashMap::new(), known, bluetooth_powered: None })
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        let mut stream = adapter.events().await.context("failed to subscribe to BLE adapter events")?;
+        let fanout = events.clone();
+        tokio::spawn(async move {
+            while let Some(event) = stream.next().await {
+                // Err just means nobody is listening right now - fine.
+                let _ = fanout.send(event);
+            }
+        });
+        Ok(Self { adapter, events, lamps: HashMap::new(), scanned: HashMap::new(), known, bluetooth_powered: None })
     }
 
-    /// An owned, cloneable handle to the same real adapter this manager
-    /// scans/connects with - btleplug's `Adapter` is a thin `Clone`
-    /// wrapper, so this doesn't open a second adapter. Used only by
-    /// `spawn_bluetooth_adapter_watch` below to run its own `events()`
-    /// stream independently of whatever's holding `DaemonState`'s lock at
-    /// any given moment.
-    pub fn adapter_handle(&self) -> Adapter {
-        self.adapter.clone()
+    /// A handle for running `scan_for_lamps` without holding this
+    /// manager (and so `DaemonState`'s lock) for the scan's duration.
+    pub fn scanner(&self) -> Scanner {
+        Scanner { adapter: self.adapter.clone(), events: self.events.clone() }
     }
 
     pub fn bluetooth_powered(&self) -> Option<bool> {
@@ -129,32 +154,21 @@ impl LampManager {
         self.known.iter().filter(|(k, _)| !self.lamps.contains_key(k.as_str()))
     }
 
-    /// Scans for `scan_time` and returns any lamps seen, matched the same
-    /// way `core/examples/probe.rs` does (service-UUID filtering happens
-    /// *after* an unfiltered scan - filtering the adapter scan itself by
-    /// service UUID missed a real lamp in testing, see PLAN.md's M1 notes).
-    pub async fn scan(&mut self, scan_time: Duration) -> anyhow::Result<Vec<DiscoveredLamp>> {
-        self.adapter.start_scan(ScanFilter::default()).await.context("failed to start BLE scan")?;
-        tokio::time::sleep(scan_time).await;
-        self.adapter.stop_scan().await.ok();
-
-        let mut by_service = Vec::new();
-        let mut by_name_only = Vec::new();
-        for p in self.adapter.peripherals().await? {
-            let Some(props) = p.properties().await? else { continue };
-            let lamp_key = format!("{:?}", p.id());
-            let Some(name) = props.local_name else { continue };
-            self.scanned.insert(lamp_key.clone(), p);
-            if props.services.contains(&uuids::SERVICE) {
-                by_service.push(DiscoveredLamp { lamp_key, name });
-            } else {
-                by_name_only.push(DiscoveredLamp { lamp_key, name });
-            }
-        }
-        Ok(if !by_service.is_empty() { by_service } else { by_name_only })
+    /// Remembers peripherals found by `scan_for_lamps` so a later
+    /// `connect_by_key` (from an IPC request that only carries the key)
+    /// can resolve them back to the real handle. Returns the lamps as
+    /// callers outside this module see them.
+    pub fn record_scanned(&mut self, found: Vec<(Peripheral, DiscoveredLamp)>) -> Vec<DiscoveredLamp> {
+        found
+            .into_iter()
+            .map(|(p, lamp)| {
+                self.scanned.insert(lamp.lamp_key.clone(), p);
+                lamp
+            })
+            .collect()
     }
 
-    /// Spawns a lamp actor for a lamp found by a previous `scan()` and
+    /// Spawns a lamp actor for a lamp found by a previous scan and
     /// starts it connecting. Replacing an existing entry for the same
     /// `lamp_key` shuts the old actor down first.
     pub fn connect_by_key(&mut self, lamp_key: &str, name: String) -> anyhow::Result<watch::Receiver<LampState>> {
@@ -197,6 +211,95 @@ impl LampManager {
     }
 }
 
+/// Serializes scans against each other - two overlapping ones (the
+/// console's and the auto-reconnect loop's) would otherwise share one
+/// adapter-wide discovery session and stop it under each other's feet.
+/// Separate from `DaemonState`'s lock on purpose: holding *that* for a
+/// whole scan froze the tray menu and delayed every rule and IPC request
+/// for the scan's duration.
+static SCAN_LOCK: Mutex<()> = Mutex::const_new(());
+
+/// Scans for lamps for at most `scan_time`, without needing `LampManager`
+/// (and so without holding `DaemonState`'s lock - take a `Scanner` via
+/// `LampManager::scanner`, then hand the result to
+/// `LampManager::record_scanned`).
+///
+/// Filtered on `uuids::ADVERTISED` - our own service *and* the two Mesh
+/// services, since a lamp that joined a mesh as a Node advertises only
+/// Mesh Proxy, never our service UUID. (An earlier filter on our service
+/// alone missed a real lamp - back then the firmware only put that UUID
+/// in the scan response, fixed 2026-11-28.) Matches are re-checked here
+/// too, since not every backend filters strictly.
+///
+/// Event-driven, and only devices actually heard during this scan count
+/// (an RSSI is required - `peripherals()`, and on BlueZ even `events()`'s
+/// first burst, also report everything the OS still has cached from
+/// earlier, in range or not), and with `stop_when_found`
+/// the scan ends as soon as every listed lamp has shown up instead of
+/// always running the full `scan_time`.
+pub async fn scan_for_lamps(
+    scanner: &Scanner,
+    scan_time: Duration,
+    stop_when_found: Option<&HashSet<String>>,
+) -> anyhow::Result<Vec<(Peripheral, DiscoveredLamp)>> {
+    let _scan_guard = SCAN_LOCK.lock().await;
+    let adapter = &scanner.adapter;
+
+    // Subscribed before starting the scan so no early advertisement is missed.
+    let mut events = scanner.events.subscribe();
+    adapter
+        .start_scan(ScanFilter { services: uuids::ADVERTISED.to_vec() })
+        .await
+        .context("failed to start BLE scan")?;
+
+    let deadline = tokio::time::Instant::now() + scan_time;
+    let mut found: HashMap<PeripheralId, (Peripheral, DiscoveredLamp)> = HashMap::new();
+    loop {
+        let event = match tokio::time::timeout_at(deadline, events.recv()).await {
+            Ok(Ok(event)) => event,
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => break,
+        };
+        let id = match event {
+            CentralEvent::DeviceDiscovered(id)
+            | CentralEvent::DeviceUpdated(id)
+            | CentralEvent::ServicesAdvertisement { id, .. } => id,
+            _ => continue,
+        };
+        if found.contains_key(&id) {
+            continue;
+        }
+        // Not yet a lamp (or its name hasn't arrived yet - the full name can
+        // come in a later scan response): a later event for the same id
+        // re-checks it.
+        let Ok(peripheral) = adapter.peripheral(&id).await else { continue };
+        let Ok(Some(props)) = peripheral.properties().await else { continue };
+        // Actually heard right now, not just remembered: btleplug's BlueZ
+        // backend synthesizes a "discovered" event for every device BlueZ
+        // still has cached the moment `events()` is subscribed, in range
+        // or not. BlueZ only carries an RSSI while a discovery is really
+        // receiving the device (and clears it when discovery stops); the
+        // Windows/macOS backends set it from each live advertisement.
+        if props.rssi.is_none() {
+            continue;
+        }
+        if !props.services.iter().any(|s| uuids::ADVERTISED.contains(s)) {
+            continue;
+        }
+        let Some(name) = props.local_name else { continue };
+        let lamp_key = format!("{:?}", peripheral.id());
+        found.insert(id, (peripheral, DiscoveredLamp { lamp_key, name }));
+
+        if let Some(wanted) = stop_when_found
+            && wanted.iter().all(|k| found.values().any(|(_, l)| &l.lamp_key == k))
+        {
+            break;
+        }
+    }
+    adapter.stop_scan().await.ok();
+    Ok(found.into_values().collect())
+}
+
 /// Keeps `DaemonState`'s `bluetooth_powered` in sync with the OS's own
 /// Bluetooth adapter power state. Lives here (not in `app`) because
 /// `btleplug` is only ever a dependency of this crate - `app` orchestrates
@@ -207,12 +310,16 @@ impl LampManager {
 ///
 /// Queries once immediately (so the console doesn't sit at "unknown" for a
 /// whole scan cycle on a fresh daemon), then follows `CentralEvent::
-/// StateUpdate` for as long as the daemon runs. If the adapter is pulled
+/// StateUpdate` on `LampManager`'s shared event fan-out for as long as the
+/// daemon runs. If the adapter is pulled
 /// out mid-session (or the backend's event stream itself errors), this task
 /// just ends - `bluetooth_powered` keeps showing its last known value
 /// rather than silently flipping back to "on" by going unanswered forever.
 pub async fn spawn_bluetooth_adapter_watch(state: Arc<Mutex<DaemonState>>) {
-    let adapter = state.lock().await.manager.adapter_handle();
+    let (adapter, mut events) = {
+        let guard = state.lock().await;
+        (guard.manager.adapter.clone(), guard.manager.events.subscribe())
+    };
 
     match adapter.adapter_state().await {
         Ok(initial) => {
@@ -222,18 +329,20 @@ pub async fn spawn_bluetooth_adapter_watch(state: Arc<Mutex<DaemonState>>) {
     }
 
     tokio::spawn(async move {
-        use futures::StreamExt;
-
-        let mut events = match adapter.events().await {
-            Ok(e) => e,
-            Err(e) => {
-                eprintln!("[bluetooth] could not subscribe to adapter events, power-state banner won't update: {e}");
-                return;
-            }
-        };
-        while let Some(event) = events.next().await {
-            if let CentralEvent::StateUpdate(new_state) = event {
-                state.lock().await.manager.set_bluetooth_powered(Some(new_state == CentralState::PoweredOn));
+        loop {
+            match events.recv().await {
+                Ok(CentralEvent::StateUpdate(new_state)) => {
+                    state.lock().await.manager.set_bluetooth_powered(Some(new_state == CentralState::PoweredOn));
+                }
+                Ok(_) => {}
+                // Missed some events in a burst - the power state is the
+                // one that matters, so re-read it rather than guess.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if let Ok(now) = adapter.adapter_state().await {
+                        state.lock().await.manager.set_bluetooth_powered(Some(now == CentralState::PoweredOn));
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
             }
         }
     });

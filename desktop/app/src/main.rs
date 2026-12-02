@@ -817,8 +817,17 @@ fn spawn_auto_reconnect_loop(state: Arc<Mutex<DaemonState>>) {
             if !relevant.is_empty() {
                 let needing_attention = lamps_needing_auto_reconnect(&state, &relevant).await;
                 if !needing_attention.is_empty() {
+                    // Not holding `state`'s lock across the scan - that froze
+                    // the tray and held up every rule for its whole duration.
+                    let scanner = state.lock().await.manager.scanner();
+                    let scan = quarzlampe_core::ble::scan_for_lamps(
+                        &scanner,
+                        Duration::from_secs(AUTO_RECONNECT_SCAN_SECONDS),
+                        Some(&needing_attention),
+                    )
+                    .await;
                     let mut guard = state.lock().await;
-                    match guard.manager.scan(Duration::from_secs(AUTO_RECONNECT_SCAN_SECONDS)).await {
+                    match scan.map(|found| guard.manager.record_scanned(found)) {
                         Ok(found) => {
                             for lamp in found {
                                 if needing_attention.contains(&lamp.lamp_key) {

@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
-use crate::ble::{LampCommand, LampManager};
+use crate::ble::{scan_for_lamps, LampCommand, LampManager};
 use crate::config;
 use crate::ipc::discovery_file_path;
 use crate::ipc::protocol::{IpcRequest, IpcResponse, LampSummary, RequestKind, ScannedLamp, VisualizerConfig};
@@ -176,11 +176,16 @@ async fn handle_request(kind: RequestKind, state: &Arc<Mutex<DaemonState>>) -> I
             IpcResponse::Lamps { lamps, bluetooth_powered }
         }
         RequestKind::Scan { seconds } => {
-            let mut state = state.lock().await;
-            match state.manager.scan(Duration::from_secs(seconds)).await {
-                Ok(found) => IpcResponse::ScanResults {
-                    lamps: found.into_iter().map(|l| ScannedLamp { lamp_key: l.lamp_key, name: l.name }).collect(),
-                },
+            // The lock is only held to grab the adapter and to record the
+            // results - never across the scan itself (see `scan_for_lamps`).
+            let scanner = state.lock().await.manager.scanner();
+            match scan_for_lamps(&scanner, Duration::from_secs(seconds), None).await {
+                Ok(found) => {
+                    let found = state.lock().await.manager.record_scanned(found);
+                    IpcResponse::ScanResults {
+                        lamps: found.into_iter().map(|l| ScannedLamp { lamp_key: l.lamp_key, name: l.name }).collect(),
+                    }
+                }
                 Err(e) => IpcResponse::Error { message: e.to_string() },
             }
         }
