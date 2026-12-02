@@ -45,7 +45,7 @@ use quarzlampe_core::self_update;
 use quarzlampe_core::mic::{self, MicActivity};
 use quarzlampe_core::rules::{action_to_command, Trigger};
 use quarzlampe_core::state::ConnectionState;
-use sysinfo::{ProcessesToUpdate, System};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -69,7 +69,16 @@ mod install;
 fn spawn_core_runtime() -> std::sync::mpsc::Receiver<Arc<Mutex<DaemonState>>> {
     let (state_tx, state_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let rt = match tokio::runtime::Runtime::new() {
+        // Not `Runtime::new()`: that starts one worker per logical core (24
+        // on a 12-core/24-thread desktop) for a tray daemon whose async work
+        // is a few BLE links and a local IPC socket. Two workers are plenty;
+        // blocking work goes through `spawn_blocking`'s own on-demand pool.
+        let rt = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("quarzlampe-core")
+            .enable_all()
+            .build()
+        {
             Ok(rt) => rt,
             Err(e) => {
                 eprintln!("[daemon] failed to start tokio runtime: {e}");
@@ -405,6 +414,7 @@ impl LampIndex {
     }
 }
 
+#[derive(PartialEq)]
 struct LampSnapshot {
     key: String,
     name: String,
@@ -559,6 +569,18 @@ fn handle_lamp_menu_event(id: &str, state: &Arc<Mutex<DaemonState>>, index: &Lam
     }
 }
 
+/// Whether any enabled rule has a trigger matching `pred` - the polling
+/// loops below check this every tick and skip their (often expensive)
+/// detection entirely while it's false, instead of e.g. walking every
+/// process's open files for a camera nobody has a rule for.
+fn has_enabled_trigger(state: &Arc<Mutex<DaemonState>>, pred: impl Fn(&Trigger) -> bool) -> bool {
+    state.blocking_lock().rules.iter().any(|r| r.enabled && r.triggers.iter().any(&pred))
+}
+
+/// How often a polling loop re-checks whether it's needed at all while
+/// no rule uses its trigger.
+const IDLE_RECHECK: Duration = Duration::from_secs(1);
+
 /// Polls the platform's mic-activity provider on its own dedicated thread -
 /// the provider isn't `Send` (see `core::mic`'s doc comment on why), so it
 /// has to be constructed and used entirely on the thread that owns it,
@@ -576,6 +598,14 @@ fn spawn_mic_evaluation_loop(state: Arc<Mutex<DaemonState>>) {
         let mut was_erroring = false;
         let mut last_fired: HashMap<Uuid, std::time::Instant> = HashMap::new();
         loop {
+            if !has_enabled_trigger(&state, |t| matches!(t, Trigger::MicActive | Trigger::MicInactive)) {
+                // Back to the startup state, so re-enabling a rule behaves
+                // exactly like a fresh daemon start (no stale edge).
+                last = MicActivity::Inactive;
+                last_fired.clear();
+                std::thread::sleep(IDLE_RECHECK);
+                continue;
+            }
             match provider.poll() {
                 Ok(activity) => {
                     if was_erroring {
@@ -616,6 +646,14 @@ fn spawn_camera_evaluation_loop(state: Arc<Mutex<DaemonState>>) {
         let mut was_erroring = false;
         let mut last_fired: HashMap<Uuid, std::time::Instant> = HashMap::new();
         loop {
+            if !has_enabled_trigger(&state, |t| matches!(t, Trigger::CameraActive | Trigger::CameraInactive)) {
+                // Back to the startup state, so re-enabling a rule behaves
+                // exactly like a fresh daemon start (no stale edge).
+                last = quarzlampe_core::camera::CameraActivity::Inactive;
+                last_fired.clear();
+                std::thread::sleep(IDLE_RECHECK);
+                continue;
+            }
             match provider.poll() {
                 Ok(activity) => {
                     if was_erroring {
@@ -896,14 +934,35 @@ async fn fire_rules_where_async(state: &Arc<Mutex<DaemonState>>, matches: impl F
 /// and fires `OnAppOpen` rules the moment a name appears that wasn't there
 /// on the previous poll - "the app just started", not "the app is
 /// running" (so it fires once per launch, not continuously).
+///
+/// Only names are refreshed (`ProcessRefreshKind::nothing()`): the plain
+/// `refresh_processes` also samples CPU, memory, disk I/O and - on Linux -
+/// every thread of every process, once a second, which made this the
+/// daemon's biggest idle cost. Nothing is polled at all while no enabled
+/// `OnAppOpen` rule exists (or automations are paused); on resuming, the
+/// first poll only re-seeds `seen`, so apps that were already running
+/// don't all count as "just opened" the moment such a rule is enabled.
 fn spawn_app_open_watch_loop(state: Arc<Mutex<DaemonState>>) {
     std::thread::spawn(move || {
         let mut sys = System::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let mut idle = false;
         loop {
-            sys.refresh_processes(ProcessesToUpdate::All, true);
+            let wanted = !state.blocking_lock().automations_paused
+                && has_enabled_trigger(&state, |t| matches!(t, Trigger::OnAppOpen { .. }));
+            if !wanted {
+                idle = true;
+                std::thread::sleep(IDLE_RECHECK);
+                continue;
+            }
+            sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
             let current: HashSet<String> =
                 sys.processes().values().map(|p| p.name().to_string_lossy().to_lowercase()).collect();
+            if std::mem::take(&mut idle) {
+                seen = current;
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
             for name in current.difference(&seen) {
                 let name = name.clone();
                 fire_rules_where(&state, |t| {
@@ -1245,7 +1304,7 @@ fn acquire_single_instance_lock() -> Option<std::net::TcpListener> {
 /// headless Linux session.
 #[cfg(target_os = "linux")]
 fn notify_already_running(lang: Lang) {
-    let Ok(rt) = tokio::runtime::Runtime::new() else { return };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     rt.block_on(async {
         let Ok(connection) = zbus::Connection::session().await else { return };
         let hints: HashMap<String, zbus::zvariant::Value> = HashMap::new();
@@ -1299,6 +1358,20 @@ struct MainLoopCtx {
     /// (see LAST_UPDATE_ERROR_DISPLAY_SECS) rather than kept forever, so a
     /// months-old failure can't sit there looking current.
     last_update_error: Option<(String, Instant)>,
+    /// Everything the last menu/icon/tooltip rebuild was derived from. The
+    /// 1.5s refresh only re-renders when this changed: `set_menu` re-sends
+    /// the whole menu layout (over D-Bus to the indicator host on Linux)
+    /// and `render_status_icon` rasterizes a fresh icon, both for nothing
+    /// on the vast majority of ticks where no lamp state moved.
+    last_rendered: Option<TrayFingerprint>,
+}
+
+#[derive(PartialEq)]
+struct TrayFingerprint {
+    lamps: Vec<LampSnapshot>,
+    update_available: bool,
+    autostart: bool,
+    tooltip: String,
 }
 
 const LAST_UPDATE_ERROR_DISPLAY_SECS: u64 = 300;
@@ -1355,6 +1428,7 @@ impl MainLoopCtx {
             console_path,
             console_child: None,
             last_update_error: None,
+            last_rendered: None,
         })
     }
 
@@ -1385,19 +1459,6 @@ impl MainLoopCtx {
                 if let Some(err) = state.blocking_lock().last_apply_update_error.take() {
                     self.last_update_error = Some((err, Instant::now()));
                 }
-                let menu = build_menu(
-                    self.lang,
-                    &lamps,
-                    &mut self.lamp_index,
-                    &self.show_item,
-                    &self.autostart_item,
-                    &self.pause_item,
-                    update_available,
-                    &self.quit_item,
-                );
-                self.tray_icon.set_menu(Some(Box::new(menu)));
-                let icon_colors = ordered_lamp_colors(&lamps, &mut self.lamp_index);
-                let _ = self.tray_icon.set_icon(Some(render_status_icon(&icon_colors)));
                 let mut tooltip = tooltip_text(self.lang, &lamps);
                 if let Some((err, at)) = &self.last_update_error {
                     if at.elapsed().as_secs() < LAST_UPDATE_ERROR_DISPLAY_SECS {
@@ -1406,7 +1467,25 @@ impl MainLoopCtx {
                         self.last_update_error = None;
                     }
                 }
-                let _ = self.tray_icon.set_tooltip(Some(tooltip));
+                let fingerprint =
+                    TrayFingerprint { lamps, update_available, autostart: autostart::is_enabled(), tooltip };
+                if self.last_rendered.as_ref() != Some(&fingerprint) {
+                    let menu = build_menu(
+                        self.lang,
+                        &fingerprint.lamps,
+                        &mut self.lamp_index,
+                        &self.show_item,
+                        &self.autostart_item,
+                        &self.pause_item,
+                        update_available,
+                        &self.quit_item,
+                    );
+                    self.tray_icon.set_menu(Some(Box::new(menu)));
+                    let icon_colors = ordered_lamp_colors(&fingerprint.lamps, &mut self.lamp_index);
+                    let _ = self.tray_icon.set_icon(Some(render_status_icon(&icon_colors)));
+                    let _ = self.tray_icon.set_tooltip(Some(fingerprint.tooltip.clone()));
+                    self.last_rendered = Some(fingerprint);
+                }
                 if let Some(manager) = &self.hotkey_manager {
                     let rules = state.blocking_lock().rules.clone();
                     self.registered_hotkeys = sync_registered_hotkeys(manager, &rules, &self.registered_hotkeys);

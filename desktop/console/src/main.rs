@@ -1757,7 +1757,13 @@ fn main() -> eframe::Result<()> {
             // instead of waiting for ConsoleApp::ui's periodic repaint.
             let ctx_for_core = cc.egui_ctx.clone();
             std::thread::spawn(move || {
-                let rt = tokio::runtime::Runtime::new().expect("failed to start tokio runtime");
+                // Two workers, not one per logical core - see the same note
+                // in the daemon's `spawn_core_runtime`.
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("failed to start tokio runtime");
                 rt.block_on(run_core(from_ui, to_ui, lang, ctx_for_core));
             });
             Ok(Box::new(ConsoleApp {
