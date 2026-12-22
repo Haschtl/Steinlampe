@@ -53,7 +53,7 @@ const WARNING: egui::Color32 = egui::Color32::from_rgb(0xF2, 0xA3, 0x3C);
 /// Where the web app (all configuration - profiles, patterns, hardware
 /// settings, MIDI, OTA) is actually hosted - confirmed live and serving
 /// the real app (not a 404) before hardcoding it here.
-const WEB_INTERFACE_URL: &str = "https://haschtl.github.io/Steinlampe/";
+const WEB_INTERFACE_URL: &str = "https://licht.kellerbase.de/";
 
 enum UiToCore {
     Scan,

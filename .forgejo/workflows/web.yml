@@ -32,7 +32,6 @@ jobs:
     container:
       image: node:24-bookworm
       volumes: [steinlampe-platformio:/root/.platformio]
-      options: --cpus=3 # leave the server one core
     steps:
       - uses: actions/checkout@v4
       - name: Build firmware bundle + web app

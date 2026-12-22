@@ -140,7 +140,7 @@ pnpm run dev      # local dev server
 pnpm run build    # production build -> frontend/dist
 ```
 
-Auto-deployed to GitHub Pages on push to `main` (`.github/workflows/pages.yml`), published at `https://haschtl.github.io/Steinlampe/`.
+Auto-deployed on push to `main`: to https://licht.kellerbase.de by Forgejo (`.forgejo/workflows/web.yml`, the primary repo is git.kellerbase.de/haschtl/Steinlampe) and to `https://haschtl.github.io/Steinlampe/` by GitHub Pages on the push mirror (`.github/workflows/pages.yml`).
 
 **Browser support:** anything with Web Bluetooth over HTTPS or `localhost` — Chrome, Edge, Chrome for Android. **Safari and every iOS browser are unsupported**, since Apple has never implemented the Web Bluetooth API; there is currently no way to control the lamp from an iPhone through this app.
 
