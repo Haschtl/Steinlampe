@@ -1,0 +1,69 @@
+# Forgejo Actions: build the web app (with the OTA firmware bundle) and deploy it to
+# https://licht.kellerbase.de via app-deploy (kellerbase-stack docker/app-deploy).
+#
+# Forgejo only reads .forgejo/workflows once this folder exists, so the GitHub
+# workflows in .github/ keep running on GitHub only (the repo is push-mirrored there:
+# Pages, firmware CI, desktop builds for Windows/macOS, the desktop-latest release, HACS).
+#
+# The named volume keeps PlatformIO's toolchains and the .pio build dir between runs,
+# so only the first build downloads ESP-IDF and compiles everything.
+name: web
+on:
+  push:
+    branches: ["**"] # every branch builds (Renovate waits for it); deploy only from main
+    paths:
+      - "src/**"
+      - "include/**"
+      - "lib/**"
+      - "partitions/**"
+      - "platformio.ini"
+      - "sdkconfig.defaults"
+      - "sdkconfig.defaults.*"
+      - "scripts/patch_*.py"
+      - "scripts/copy-firmware.mjs"
+      - "frontend/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".forgejo/workflows/web.yml"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: docker
+    container:
+      image: node:24-bookworm
+      volumes: [steinlampe-platformio:/root/.platformio]
+      options: --cpus=3 # leave the server one core
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build firmware bundle + web app
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3-venv > /dev/null
+          [ -x /root/.platformio/ci-venv/bin/pio ] || python3 -m venv /root/.platformio/ci-venv
+          /root/.platformio/ci-venv/bin/pip install -q --upgrade platformio
+          export PATH="/root/.platformio/ci-venv/bin:$PATH"
+          # incremental firmware builds across runs
+          mkdir -p /root/.platformio/steinlampe-build
+          ln -sfn /root/.platformio/steinlampe-build .pio
+          node scripts/copy-firmware.mjs
+          corepack enable
+          cd frontend
+          pnpm install --frozen-lockfile
+          pnpm run build
+          mkdir -p ../dist-web
+          tar -czf ../dist-web/licht-web.tgz -C dist .
+      - uses: actions/upload-artifact@v3 # v4 does not run on Forgejo
+        with: { name: licht-web, path: dist-web/licht-web.tgz, retention-days: 1 }
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: docker
+    container:
+      image: app-deploy:local
+      volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    steps:
+      - uses: actions/download-artifact@v3
+        with: { name: licht-web, path: licht-web-tgz }
+      - run: |
+          mkdir -p licht-web
+          tar -xzf licht-web-tgz/licht-web.tgz -C licht-web
+          app-deploy static licht.kellerbase.de licht-web
