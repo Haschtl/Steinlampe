@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'react-toastify';
+import { Capacitor } from '@capacitor/core';
 import {
   BleDroppedAfterConnectError,
   connectDevice,
@@ -20,6 +21,15 @@ const BLE_PAIR_PENDING_TOAST_ID = 'ble-pair-pending';
 // already happened; this is just the GATT connect+discover+handshake) should
 // always settle well under this.
 const CONNECTING_STUCK_MS = 20000;
+
+// The Android app reaches a remembered lamp directly by its address - no chooser, no
+// browser permission that can lapse - so there it keeps trying to get a lost lamp back
+// instead of giving up after one retry: these delays, then it stops and says so. Paused
+// while the app is in the background; coming back to it starts a fresh round. Only a
+// connect that gets all the way to a status snapshot resets the count, so a lamp that
+// connects and drops again right away can't keep this going forever.
+const NATIVE_APP = Capacitor.isNativePlatform();
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000];
 
 // The one true "nothing connected" baseline - used both for the initial
 // state and to fully reset on disconnect (cleanup() below). DeviceStatus has
@@ -147,6 +157,12 @@ export function useBle(): BleApi {
   // (tryReconnectLast(), runConnectAttempt(), connectKnownDevice() - never
   // by the retry itself), so a *new* attempt still gets its own one retry.
   const autoReconnectRetryDoneRef = useRef<boolean>(false);
+  // Android app: the lamp the user wants to stay connected to - set by every successful
+  // connect, cleared by a deliberate disconnect or forgetting the lamp. See RECONNECT_DELAYS_MS.
+  const wantedIdRef = useRef<string | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectFnRef = useRef<() => void>(() => undefined);
   const lastDeviceIdRef = useRef<string | null>(localStorage.getItem('ql-last-device-id'));
   const knownDevicesRef = useRef<Record<string, string>>(JSON.parse(localStorage.getItem('ql-known-devices') || '{}'));
   const [knownDevices, setKnownDevices] = useState<Record<string, string>>(knownDevicesRef.current);
@@ -199,6 +215,10 @@ export function useBle(): BleApi {
   // normal byId(lastId)/byId(urlBleId) paths at all.
   const autoConnectAnyDisabledRef = useRef<boolean>(localStorage.getItem('ql-autoconnect-any-disabled') === '1');
   const forgetDevice = useCallback((id: string) => {
+    if (wantedIdRef.current === id) {
+      wantedIdRef.current = null;
+      clearTimeout(reconnectTimerRef.current);
+    }
     if (knownDevicesRef.current[id]) {
       delete knownDevicesRef.current[id];
       delete knownBtNamesRef.current[id];
@@ -511,7 +531,8 @@ export function useBle(): BleApi {
             { autoClose: false },
           );
         }
-        if (autoReconnectRef.current && !autoReconnectRetryDoneRef.current) {
+        // (The Android app has its own, longer reconnect - see RECONNECT_DELAYS_MS.)
+        if (!NATIVE_APP && autoReconnectRef.current && !autoReconnectRetryDoneRef.current) {
           autoReconnectRetryDoneRef.current = true;
           setTimeout(() => {
             if (dev.gatt && !dev.gatt.connected) {
@@ -527,7 +548,7 @@ export function useBle(): BleApi {
   );
 
   const connectWithDevice = useCallback(
-    async (dev?: BluetoothDevice | null, silent = false) => {
+    async (dev?: BluetoothDevice | null, silent = false, quiet = false) => {
       if (!dev) return;
       // Guard against concurrent gatt.connect() (manual connect racing the
       // auto-reconnect effect / StrictMode double-invoke) — BlueZ rejects
@@ -565,6 +586,7 @@ export function useBle(): BleApi {
           deviceName: friendlyName,
         }));
         lastDeviceIdRef.current = dev.id || null;
+        wantedIdRef.current = dev.id || null;
         if (dev.id) localStorage.setItem('ql-last-device-id', dev.id);
         if (dev.name) localStorage.setItem('ql-last-device-name', friendlyName);
         autoConnectAnyDisabledRef.current = false;
@@ -585,12 +607,16 @@ export function useBle(): BleApi {
         // next unexpected drop (e.g. a second one during a firmware update) is
         // retried too - still at most one retry per drop, never a loop.
         autoReconnectRetryDoneRef.current = false;
+        reconnectAttemptRef.current = 0;
+        setAutoReconnectState('idle');
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         const lower = msg.toLowerCase();
         const untrusted = lower.includes('rejected unknown device') || lower.includes('unknown device');
         pushLog('Connect error: ' + msg);
-        if (e instanceof BleDroppedAfterConnectError) {
+        if (quiet) {
+          // A background reconnect attempt: the overlay shows its progress, no toast per try.
+        } else if (e instanceof BleDroppedAfterConnectError) {
           // The browser only reports a generic "GATT server is disconnected" DOMException for
           // this - translate it into what's actually going on (see BleDroppedAfterConnectError).
           toast.error(
@@ -622,6 +648,7 @@ export function useBle(): BleApi {
     async (unfiltered: boolean) => {
       setStatus((s) => ({ ...s, connecting: true }));
       autoReconnectRetryDoneRef.current = false;
+      clearTimeout(reconnectTimerRef.current);
       try {
         const dev = await requestDevice({ unfiltered });
         await connectWithDevice(dev);
@@ -669,6 +696,77 @@ export function useBle(): BleApi {
     await runConnectAttempt(false);
   }, [pushLog, runConnectAttempt]);
 
+  // Android app: next try at getting the wanted lamp back, after the next delay in line.
+  const scheduleReconnect = useCallback(() => {
+    clearTimeout(reconnectTimerRef.current);
+    if (!NATIVE_APP || !wantedIdRef.current || !autoReconnectRef.current) return;
+    const n = reconnectAttemptRef.current;
+    if (n >= RECONNECT_DELAYS_MS.length) {
+      pushLog('Reconnect: giving up for now');
+      setAutoReconnectState('failed');
+      return;
+    }
+    const id = wantedIdRef.current;
+    setAutoReconnectDeviceName(knownDevicesRef.current[id] || knownBtNamesRef.current[id] || 'Quarzlampe');
+    setAutoReconnectState('connecting');
+    reconnectTimerRef.current = setTimeout(() => reconnectFnRef.current(), RECONNECT_DELAYS_MS[n]);
+  }, [pushLog]);
+
+  const reconnectWanted = useCallback(async () => {
+    clearTimeout(reconnectTimerRef.current);
+    const id = wantedIdRef.current;
+    if (!NATIVE_APP || !id || !autoReconnectRef.current || !navigator.bluetooth?.getDevices) return;
+    // In the background: wait - coming back to the app starts a fresh round.
+    if (document.visibilityState !== 'visible') return;
+    if (deviceRef.current?.gatt?.connected) return;
+    if (connectingRef.current && Date.now() - connectingSinceRef.current < CONNECTING_STUCK_MS) return;
+    const dev = (await navigator.bluetooth.getDevices()).find((d) => d.id === id);
+    if (!dev) return;
+    reconnectAttemptRef.current += 1;
+    pushLog(`Reconnect attempt ${reconnectAttemptRef.current}`);
+    setAutoReconnectDeviceName(knownDevicesRef.current[id] || dev.name || 'Quarzlampe');
+    setAutoReconnectState('connecting');
+    setStatus((s) => ({ ...s, connecting: true }));
+    try {
+      await connectWithDevice(dev, true, true);
+    } catch {
+      /* logged by connectWithDevice */
+    }
+    if (!cmdCharRef.current && wantedIdRef.current === id) scheduleReconnect();
+  }, [connectWithDevice, pushLog, scheduleReconnect]);
+  reconnectFnRef.current = () => {
+    reconnectWanted().catch(() => undefined);
+  };
+
+  // Every way a link can end - the lamp dropping it, a failed status handshake, Bluetooth
+  // switched off - lands here as connected -> false. A deliberate disconnect has already
+  // cleared wantedIdRef, so it stays down.
+  useEffect(() => {
+    if (!status.connected && wantedIdRef.current) scheduleReconnect();
+  }, [status.connected, scheduleReconnect]);
+
+  useEffect(() => {
+    if (!NATIVE_APP) return;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || !wantedIdRef.current || deviceRef.current?.gatt?.connected) return;
+      reconnectAttemptRef.current = 0;
+      reconnectFnRef.current();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      clearTimeout(reconnectTimerRef.current);
+    };
+  }, []);
+
+  /** A disconnect the user asked for: no reconnecting afterwards. */
+  const disconnect = useCallback(() => {
+    wantedIdRef.current = null;
+    clearTimeout(reconnectTimerRef.current);
+    setAutoReconnectState('idle');
+    cleanup();
+  }, [cleanup]);
+
   const tryReconnectLast = useCallback(async () => {
     if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
     // A `?bleId=` in the URL is an explicit connect intent (e.g. a per-lamp
@@ -679,6 +777,7 @@ export function useBle(): BleApi {
     const allowAuto = autoReconnectRef.current;
     if (!urlBleId && !allowAuto) return;
     const lastId = lastDeviceIdRef.current;
+    let matchId: string | null = null;
     try {
       const devices = await navigator.bluetooth.getDevices();
       const byId = (id: string | null) => (id ? devices.find((d) => d.id === id) : undefined);
@@ -689,21 +788,29 @@ export function useBle(): BleApi {
           ? devices.find((d) => d.name)
           : undefined);
       if (match) {
+        matchId = match.id;
         const friendly = (match.id && knownDevicesRef.current[match.id]) || match.name || 'Quarzlampe';
         setAutoReconnectDeviceName(friendly);
         setAutoReconnectState('connecting');
         setStatus((s) => ({ ...s, connecting: true }));
         autoReconnectRetryDoneRef.current = false;
-        await connectWithDevice(match, true);
+        await connectWithDevice(match, true, NATIVE_APP);
         setAutoReconnectState('idle');
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       pushLog('Auto-reconnect failed: ' + msg);
+      if (NATIVE_APP && matchId) {
+        // Not in reach yet (or still booting): keep trying for a while.
+        wantedIdRef.current = matchId;
+        reconnectAttemptRef.current = 0;
+        scheduleReconnect();
+        return;
+      }
       toast.error('Auto-reconnect failed: ' + msg);
       setAutoReconnectState('failed');
     }
-  }, [connectWithDevice, pushLog, setStatus]);
+  }, [connectWithDevice, pushLog, scheduleReconnect, setStatus]);
 
   // Lets the connect overlay offer a specific remembered device as its own
   // button, connecting directly without the native chooser - same
@@ -711,6 +818,7 @@ export function useBle(): BleApi {
   const connectKnownDevice = useCallback(
     async (id: string) => {
       if (!navigator.bluetooth?.getDevices) return;
+      clearTimeout(reconnectTimerRef.current);
       try {
         const devices = await navigator.bluetooth.getDevices();
         const btName = knownBtNamesRef.current[id] || knownDevicesRef.current[id];
@@ -791,7 +899,7 @@ export function useBle(): BleApi {
       forgetDevice,
       connect,
       connectKnownDevice,
-      disconnect: cleanup,
+      disconnect,
       refreshStatus,
       sendCmd,
       sendCmdReliable,
@@ -804,7 +912,7 @@ export function useBle(): BleApi {
       autoReconnect,
       autoReconnectState,
       autoReconnectDeviceName,
-      cleanup,
+      disconnect,
       connect,
       connectKnownDevice,
       filterParsed,

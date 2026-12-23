@@ -330,8 +330,13 @@ export function RootLayout() {
                 ) : (
                   <Button
                     variant="primary"
-                    onClick={connectBle}
-                    disabled={status.connecting}
+                    onClick={() => {
+                      // Remembered lamps first (the same picker as at startup); the search
+                      // for a new one is one more tap from there.
+                      if (Object.keys(knownDevices || {}).length > 0) setShowConnectOverlay(true);
+                      else connectBle();
+                    }}
+                    disabled={status.connecting && Object.keys(knownDevices || {}).length === 0}
                   >
                     <Bluetooth className="mr-1 h-4 w-4" /> BLE
                   </Button>

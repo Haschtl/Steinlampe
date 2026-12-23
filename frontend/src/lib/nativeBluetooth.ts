@@ -18,6 +18,11 @@ import { LampBridge } from './lampBridge';
 const STORE_KEY = 'ql-native-ble-devices';
 const CONNECT_TIMEOUT_MS = 15000;
 const BOND_TIMEOUT_MS = 30000;
+// Android often fails a connect right away with a generic GATT error (status 133 & co.)
+// that a second try a moment later gets through - try that before reporting failure.
+const CONNECT_TRIES = 3;
+const CONNECT_RETRY_DELAY_MS = 700;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Remembered = Record<string, string>; // id (MAC) -> advertised name
 
@@ -161,19 +166,29 @@ class NativeGattServer {
   connected = false;
   private services: Map<string, NativeService> | null = null;
   private connecting: Promise<this> | null = null;
+  private disconnecting: Promise<void> | null = null;
 
   constructor(readonly device: NativeDevice) {}
 
   connect(): Promise<this> {
-    if (this.connected) return Promise.resolve(this);
+    if (this.connected && !this.disconnecting) return Promise.resolve(this);
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
+      // disconnect() then connect() right away (a fresh session): let the old link end first.
+      if (this.disconnecting) await this.disconnecting;
       await ensureReady();
       const id = this.device.id;
-      try {
-        await BleClient.connect(id, () => this.onLinkLost(), { timeout: CONNECT_TIMEOUT_MS });
-      } catch (e) {
-        throw networkError(e instanceof Error ? e.message : String(e));
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await BleClient.connect(id, () => this.onLinkLost(), { timeout: CONNECT_TIMEOUT_MS });
+          break;
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          // A timeout means the lamp isn't answering at all - trying again won't help.
+          if (attempt >= CONNECT_TRIES || /timeout/i.test(msg)) throw networkError(msg);
+          console.warn(`[native BLE] connect attempt ${attempt} failed (${msg}), retrying`);
+          await sleep(CONNECT_RETRY_DELAY_MS);
+        }
       }
       this.connected = true;
       // The lamp's characteristics require an encrypted link. Android would also start
@@ -209,8 +224,15 @@ class NativeGattServer {
   }
 
   disconnect(): void {
-    if (!this.connected) return;
-    BleClient.disconnect(this.device.id).catch(() => this.onLinkLost());
+    if (!this.connected || this.disconnecting) return;
+    this.disconnecting = BleClient.disconnect(this.device.id)
+      .catch(() => undefined)
+      // Normally reported through the disconnect callback already; this covers a link that
+      // was gone before the call.
+      .then(() => this.onLinkLost())
+      .finally(() => {
+        this.disconnecting = null;
+      });
   }
 
   private onLinkLost() {
