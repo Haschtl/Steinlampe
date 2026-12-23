@@ -24,6 +24,21 @@ const CONNECT_TRIES = 3;
 const CONNECT_RETRY_DELAY_MS = 700;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// The plugin runs every call - for every lamp, and the device chooser too - through one
+// global queue, so a background connect attempt (up to CONNECT_TIMEOUT_MS) held up the
+// chooser and any connect the user asked for. Instead: one queue per lamp for its GATT
+// operations (Android takes one at a time per device), nothing queued in front of the
+// chooser, and connect/disconnect never queued, so a cancelled connect can't block the next.
+const lampQueues = new Map<string, Promise<unknown>>();
+function perLamp<T>(id: string, op: () => Promise<T>): Promise<T> {
+  const run = (lampQueues.get(id) ?? Promise.resolve()).then(op, op);
+  lampQueues.set(
+    id,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
 type Remembered = Record<string, string>; // id (MAC) -> advertised name
 
 const loadRemembered = (): Remembered => {
@@ -50,6 +65,7 @@ const toDataView = (data: BufferSource): DataView => {
 };
 
 const notFound = (msg: string) => new DOMException(msg, 'NotFoundError');
+const CANCELLED = new Error('cancelled');
 const networkError = (msg: string) => new DOMException(msg, 'NetworkError');
 
 let initPromise: Promise<void> | null = null;
@@ -92,17 +108,19 @@ class NativeCharacteristic extends EventTarget {
   }
 
   async readValue(): Promise<DataView> {
-    const v = await BleClient.read(this.deviceId, this.service.uuid, this.uuid);
+    const v = await perLamp(this.deviceId, () => BleClient.read(this.deviceId, this.service.uuid, this.uuid));
     this.value = v;
     return v;
   }
 
   async writeValueWithResponse(data: BufferSource): Promise<void> {
-    await BleClient.write(this.deviceId, this.service.uuid, this.uuid, toDataView(data));
+    await perLamp(this.deviceId, () => BleClient.write(this.deviceId, this.service.uuid, this.uuid, toDataView(data)));
   }
 
   async writeValueWithoutResponse(data: BufferSource): Promise<void> {
-    await BleClient.writeWithoutResponse(this.deviceId, this.service.uuid, this.uuid, toDataView(data));
+    await perLamp(this.deviceId, () =>
+      BleClient.writeWithoutResponse(this.deviceId, this.service.uuid, this.uuid, toDataView(data)),
+    );
   }
 
   async writeValue(data: BufferSource): Promise<void> {
@@ -111,10 +129,12 @@ class NativeCharacteristic extends EventTarget {
 
   async startNotifications(): Promise<this> {
     if (this.notifying) return this;
-    await BleClient.startNotifications(this.deviceId, this.service.uuid, this.uuid, (v) => {
-      this.value = v;
-      this.dispatchEvent(new Event('characteristicvaluechanged'));
-    });
+    await perLamp(this.deviceId, () =>
+      BleClient.startNotifications(this.deviceId, this.service.uuid, this.uuid, (v) => {
+        this.value = v;
+        this.dispatchEvent(new Event('characteristicvaluechanged'));
+      }),
+    );
     this.notifying = true;
     return this;
   }
@@ -122,7 +142,9 @@ class NativeCharacteristic extends EventTarget {
   async stopNotifications(): Promise<this> {
     if (!this.notifying) return this;
     this.notifying = false;
-    await BleClient.stopNotifications(this.deviceId, this.service.uuid, this.uuid).catch(() => undefined);
+    await perLamp(this.deviceId, () => BleClient.stopNotifications(this.deviceId, this.service.uuid, this.uuid)).catch(
+      () => undefined,
+    );
     return this;
   }
 
@@ -167,6 +189,8 @@ class NativeGattServer {
   private services: Map<string, NativeService> | null = null;
   private connecting: Promise<this> | null = null;
   private disconnecting: Promise<void> | null = null;
+  /** Cancels the connect in progress (see disconnect()). */
+  private abort: ((e: Error) => void) | null = null;
 
   constructor(readonly device: NativeDevice) {}
 
@@ -178,11 +202,22 @@ class NativeGattServer {
       if (this.disconnecting) await this.disconnecting;
       await ensureReady();
       const id = this.device.id;
+      const aborted = new Promise<never>((_, reject) => {
+        this.abort = reject;
+      });
+      aborted.catch(() => undefined);
       for (let attempt = 1; ; attempt++) {
+        // Not queued: a new connect replaces one that was cancelled but is still pending natively.
+        const link = BleClient.connect(id, () => this.onLinkLost(), { timeout: CONNECT_TIMEOUT_MS });
         try {
-          await BleClient.connect(id, () => this.onLinkLost(), { timeout: CONNECT_TIMEOUT_MS });
+          await Promise.race([link, aborted]);
           break;
         } catch (e) {
+          if (e === CANCELLED) {
+            // Should the stack still finish connecting after all, don't leave that link up.
+            link.then(() => BleClient.disconnect(id)).catch(() => undefined);
+            throw networkError('Connection attempt cancelled.');
+          }
           const msg = e instanceof Error ? e.message : String(e);
           // A timeout means the lamp isn't answering at all - trying again won't help.
           if (attempt >= CONNECT_TRIES || /timeout/i.test(msg)) throw networkError(msg);
@@ -190,18 +225,20 @@ class NativeGattServer {
           await sleep(CONNECT_RETRY_DELAY_MS);
         }
       }
+      this.abort = null;
       this.connected = true;
       // The lamp's characteristics require an encrypted link. Android would also start
       // pairing on its own on the first refused access, but bonding up front makes the
       // order deterministic, and the bond is what lets later connects go straight through.
       try {
-        if (!(await BleClient.isBonded(id))) await BleClient.createBond(id, { timeout: BOND_TIMEOUT_MS });
+        if (!(await perLamp(id, () => BleClient.isBonded(id))))
+          await perLamp(id, () => BleClient.createBond(id, { timeout: BOND_TIMEOUT_MS }));
       } catch (e) {
         console.warn('[native BLE] bonding failed, continuing (Android retries on first access)', e);
       }
       let svcs;
       try {
-        svcs = await BleClient.getServices(id);
+        svcs = await perLamp(id, () => BleClient.getServices(id));
       } catch (e) {
         this.disconnect();
         throw networkError(e instanceof Error ? e.message : String(e));
@@ -219,11 +256,19 @@ class NativeGattServer {
       return this;
     })().finally(() => {
       this.connecting = null;
+      this.abort = null;
     });
     return this.connecting;
   }
 
   disconnect(): void {
+    // Still connecting: cancel that (Web Bluetooth does the same - connect() rejects).
+    if (this.abort && !this.connected) {
+      this.abort(CANCELLED);
+      this.abort = null;
+      BleClient.disconnect(this.device.id).catch(() => undefined);
+      return;
+    }
     if (!this.connected || this.disconnecting) return;
     this.disconnecting = BleClient.disconnect(this.device.id)
       .catch(() => undefined)
@@ -344,6 +389,7 @@ const nativeBluetooth = {
 };
 
 export function installNativeBluetooth() {
+  BleClient.disableQueue(); // see perLamp()
   Object.defineProperty(navigator, 'bluetooth', {
     value: nativeBluetooth,
     configurable: true,

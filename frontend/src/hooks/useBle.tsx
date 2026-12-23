@@ -181,6 +181,10 @@ export function useBle(): BleApi {
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reconnectAttemptRef = useRef(0);
   const reconnectFnRef = useRef<() => void>(() => undefined);
+  // A connect the app started on its own (at startup, or reconnecting). Anything the user
+  // asks for takes over: this one is cancelled first instead of making the user wait for it
+  // (or silently ignoring their tap because a connect is "already in progress").
+  const backgroundRef = useRef<{ dev: BluetoothDevice; done: Promise<unknown> } | null>(null);
   const lastDeviceIdRef = useRef<string | null>(localStorage.getItem('ql-last-device-id'));
   const knownDevicesRef = useRef<Record<string, string>>(JSON.parse(localStorage.getItem('ql-known-devices') || '{}'));
   const [knownDevices, setKnownDevices] = useState<Record<string, string>>(knownDevicesRef.current);
@@ -625,9 +629,10 @@ export function useBle(): BleApi {
         const lower = msg.toLowerCase();
         const untrusted = lower.includes('rejected unknown device') || lower.includes('unknown device');
         pushLog('Connect error: ' + msg);
+        const cancelled = /cancel|abort/i.test(msg);
         // The browser only reports a generic "GATT server is disconnected" for a lamp that
         // closes the link itself - see BleDroppedAfterConnectError.
-        setIssue({
+        if (!cancelled) setIssue({
           kind: e instanceof BleDroppedAfterConnectError ? 'rejected' : untrusted ? 'untrusted' : 'unreachable',
           id: dev.id,
           name: knownDevicesRef.current[dev.id] || dev.name,
@@ -642,6 +647,27 @@ export function useBle(): BleApi {
     [attachListeners, cleanup, pushLog, refreshStatus, rememberDevice],
   );
 
+  const inBackground = useCallback((dev: BluetoothDevice, p: Promise<unknown>) => {
+    const entry = { dev, done: p };
+    backgroundRef.current = entry;
+    p.catch(() => undefined).finally(() => {
+      if (backgroundRef.current === entry) backgroundRef.current = null;
+    });
+    return p;
+  }, []);
+
+  /** The user starts a connect (or disconnects): stop whatever the app was doing on its own. */
+  const takeOver = useCallback(async () => {
+    clearTimeout(reconnectTimerRef.current);
+    wantedIdRef.current = null;
+    setAutoReconnectState('idle');
+    const bg = backgroundRef.current;
+    if (!bg) return;
+    pushLog('Cancelling the background connect');
+    bg.dev.gatt?.disconnect();
+    await bg.done.catch(() => undefined);
+  }, [pushLog]);
+
   // Shared by the normal (service/name-filtered) connect and the "show all devices" retry
   // below. These must stay two separate user-triggered calls rather than one chaining into the
   // other in a .catch(): requestDevice() only runs with the click's "transient activation" still
@@ -654,12 +680,15 @@ export function useBle(): BleApi {
     async (unfiltered: boolean) => {
       setStatus((s) => ({ ...s, connecting: true }));
       autoReconnectRetryDoneRef.current = false;
-      clearTimeout(reconnectTimerRef.current);
       setIssue(null);
+      // The chooser opens right away; the app's own attempt is cancelled meanwhile.
+      setAutoReconnectDeviceName('');
+      const tookOver = takeOver();
       let picked = false;
       try {
         const dev = await requestDevice({ unfiltered });
         picked = true;
+        await tookOver;
         setAutoReconnectDeviceName(knownDevicesRef.current[dev.id] || dev.name || '');
         await connectWithDevice(dev);
       } catch (e) {
@@ -683,7 +712,7 @@ export function useBle(): BleApi {
         }
       }
     },
-    [cleanup, connectWithDevice, pushLog],
+    [cleanup, connectWithDevice, pushLog, takeOver],
   );
 
   const connect = useCallback(async () => {
@@ -727,12 +756,12 @@ export function useBle(): BleApi {
     setAutoReconnectState('connecting');
     setStatus((s) => ({ ...s, connecting: true }));
     try {
-      await connectWithDevice(dev, true);
+      await inBackground(dev, connectWithDevice(dev, true));
     } catch {
       /* logged by connectWithDevice */
     }
     if (!cmdCharRef.current && wantedIdRef.current === id) scheduleReconnect();
-  }, [connectWithDevice, pushLog, scheduleReconnect]);
+  }, [connectWithDevice, inBackground, pushLog, scheduleReconnect]);
   reconnectFnRef.current = () => {
     reconnectWanted().catch(() => undefined);
   };
@@ -760,12 +789,10 @@ export function useBle(): BleApi {
 
   /** A disconnect the user asked for: no reconnecting afterwards. */
   const disconnect = useCallback(() => {
-    wantedIdRef.current = null;
-    clearTimeout(reconnectTimerRef.current);
-    setAutoReconnectState('idle');
+    takeOver().catch(() => undefined);
     setIssue(null);
     cleanup();
-  }, [cleanup]);
+  }, [cleanup, takeOver]);
 
   const tryReconnectLast = useCallback(async () => {
     if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
@@ -794,13 +821,13 @@ export function useBle(): BleApi {
         setAutoReconnectState('connecting');
         setStatus((s) => ({ ...s, connecting: true }));
         autoReconnectRetryDoneRef.current = false;
-        await connectWithDevice(match, true);
+        await inBackground(match, connectWithDevice(match, true));
         setAutoReconnectState('idle');
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       pushLog('Auto-reconnect failed: ' + msg);
-      if (NATIVE_APP && matchId) {
+      if (NATIVE_APP && matchId && !/cancel|abort/i.test(msg)) {
         // Not in reach yet (or still booting): keep trying for a while.
         wantedIdRef.current = matchId;
         reconnectAttemptRef.current = 0;
@@ -809,7 +836,7 @@ export function useBle(): BleApi {
       }
       setAutoReconnectState('failed');
     }
-  }, [connectWithDevice, pushLog, scheduleReconnect, setStatus]);
+  }, [connectWithDevice, inBackground, pushLog, scheduleReconnect, setStatus]);
 
   // Lets the connect overlay offer a specific remembered device as its own
   // button, connecting directly without the native chooser - same
@@ -817,8 +844,9 @@ export function useBle(): BleApi {
   const connectKnownDevice = useCallback(
     async (id: string) => {
       if (!navigator.bluetooth?.getDevices) return;
-      clearTimeout(reconnectTimerRef.current);
       setIssue(null);
+      setStatus((s) => ({ ...s, connecting: true }));
+      await takeOver();
       try {
         const devices = await navigator.bluetooth.getDevices();
         const btName = knownBtNamesRef.current[id] || knownDevicesRef.current[id];
@@ -846,7 +874,7 @@ export function useBle(): BleApi {
         setStatus((s) => ({ ...s, connecting: false }));
       }
     },
-    [connectWithDevice, pushLog, rememberDevice, setStatus],
+    [connectWithDevice, pushLog, rememberDevice, setStatus, takeOver],
   );
 
   // Once at startup: drop remembered entries the browser no longer knows when
