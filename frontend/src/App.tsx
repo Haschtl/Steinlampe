@@ -10,6 +10,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useConnection } from './context/connection';
 import { Trans, useI18n } from './i18n';
 import { AnimatedOutlet } from './components/PageTransition';
+import { Capacitor } from '@capacitor/core';
+import { ANDROID_APK_URL, newerAndroidVersionAvailable } from './lib/appUpdate';
 
 const NAV_INACTIVE_CLASS =
   'border-border text-text hover:border-accent hover:text-accent bg-panel/10 hover:bg-panel/60 focus-visible:bg-panel/70';
@@ -68,6 +70,24 @@ export function RootLayout() {
   useEffect(() => {
     if (!status.connected) setShowConnectOverlay(true);
   }, [status.connected]);
+
+  // Android app: say once per start when a newer version is out.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    newerAndroidVersionAvailable().then((newer) => {
+      if (!newer) return;
+      toast.info(
+        <span>
+          {t('app.updateAvailable', 'A new version of the app is available.')}{' '}
+          <a className="font-semibold underline" href={ANDROID_APK_URL} target="_blank" rel="noopener noreferrer">
+            {t('app.updateDownload', 'Download')}
+          </a>
+        </span>,
+        { autoClose: false, toastId: 'app-update' },
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;

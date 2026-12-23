@@ -4,6 +4,7 @@ import { Link2, Zap } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { Trans, useI18n } from '@/i18n';
 import { useConnection } from '@/context/connection';
+import { ANDROID_APK_URL } from '@/lib/appUpdate';
 
 const bleGuids = [
   { label: 'Service', value: 'd94d86d7-1eaf-47a4-9d1e-7a90bf34e66b' },
@@ -298,6 +299,32 @@ export function HelpSection() {
             </a>
             <a className="pill" href="https://github.com/Haschtl/Steinlampe/actions/workflows/desktop-build.yml" target="_blank" rel="noopener noreferrer">
               Desktop App Build (Actions)
+            </a>
+          </div>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <Trans k="help.androidApp">Android App</Trans>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <p className="text-muted">
+            <Trans k="help.androidAppDesc">
+              Controls your lamps through Android's own Bluetooth: a lamp you connected once is found again reliably
+              and reconnects straight away, without picking it from a list each time.
+            </Trans>
+          </p>
+          <p className="text-xs text-muted">
+            <Trans k="help.androidAppInstall">
+              Not in the Play Store: when Android asks, allow your browser to install apps. The app tells you when a
+              newer version is available. Requires Android 8 or newer.
+            </Trans>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <a className="pill" href={ANDROID_APK_URL} target="_blank" rel="noopener noreferrer">
+              <Trans k="help.androidAppDownload">Download APK</Trans>
             </a>
           </div>
         </CardContent>

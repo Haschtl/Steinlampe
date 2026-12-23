@@ -1,0 +1,80 @@
+apply plugin: 'com.android.application'
+
+static int gitCommitCount() {
+    try {
+        return "git rev-list --count HEAD".execute().text.trim().toInteger()
+    } catch (ignored) {
+        return 1
+    }
+}
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+android {
+    namespace = "de.kellerbase.quarzlampe"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "de.kellerbase.quarzlampe"
+        minSdkVersion rootProject.ext.minSdkVersion
+        // Every CI build must be installable over the previous one, so the version code
+        // has to grow: CI passes its commit count, a local build falls back to git's.
+        versionCode((System.getenv("QL_VERSION_CODE") ?: gitCommitCount()) as Integer)
+        versionName System.getenv("QL_VERSION_NAME") ?: "dev"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // Release signing key: never in the repo. CI decodes it from a secret; locally point
+    // QL_KEYSTORE at the file. Every published APK must be signed with the same key, or
+    // Android refuses to install it as an update over an earlier one.
+    signingConfigs {
+        release {
+            def ks = System.getenv("QL_KEYSTORE")
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv("QL_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("QL_KEY_ALIAS") ?: "quarzlampe"
+                keyPassword System.getenv("QL_KEY_PASSWORD") ?: System.getenv("QL_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            // Off: the app is a thin shell around the web app, shrinking saves little and
+            // risks stripping classes the Bluetooth plugin only reaches by reflection.
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv("QL_KEYSTORE")) signingConfig signingConfigs.release
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

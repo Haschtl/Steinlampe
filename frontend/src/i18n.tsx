@@ -463,6 +463,14 @@ const translations: Record<Lang, Record<string, string>> = {
     "help.desktopAppSigning":
       "macOS: the binaries are ad-hoc signed (free, no Apple Developer account) but not notarized, so Gatekeeper still blocks them on first launch - right-click (or Control-click) the binary, choose \"Open\", then confirm \"Open Anyway\". Windows: unsigned unless a free SignPath certificate has since been set up for this project - if SmartScreen warns, click \"More info\" then \"Run anyway\".",
     "help.desktopAppDownload": "Download latest build",
+    "help.androidApp": "Android App",
+    "help.androidAppDesc":
+      "Controls your lamps through Android's own Bluetooth: a lamp you connected once is found again reliably and reconnects straight away, without picking it from a list each time.",
+    "help.androidAppInstall":
+      "Not in the Play Store: when Android asks, allow your browser to install apps. The app tells you when a newer version is available. Requires Android 8 or newer.",
+    "help.androidAppDownload": "Download APK",
+    "app.updateAvailable": "A new version of the app is available.",
+    "app.updateDownload": "Download",
     "help.inputs": "Inputs & Controls",
     "help.input.switch": "Switch",
     "help.input.switchDesc":
@@ -948,6 +956,14 @@ const translations: Record<Lang, Record<string, string>> = {
     "help.desktopAppSigning":
       "macOS: die Binaries sind ad-hoc signiert (kostenlos, kein Apple-Developer-Account), aber nicht notarisiert - Gatekeeper blockiert sie beim ersten Start trotzdem: Rechtsklick (oder Ctrl-Klick) auf die Datei, \"Öffnen\" wählen, dann \"Trotzdem öffnen\" bestätigen. Windows: unsigniert, außer es wurde inzwischen ein kostenloses SignPath-Zertifikat für dieses Projekt eingerichtet - bei einer SmartScreen-Warnung auf \"Weitere Informationen\" und dann \"Trotzdem ausführen\" klicken.",
     "help.desktopAppDownload": "Neuesten Build herunterladen",
+    "help.androidApp": "Android-App",
+    "help.androidAppDesc":
+      "Steuert deine Lampen über Androids eigenes Bluetooth: Eine einmal verbundene Lampe wird zuverlässig wiedergefunden und verbindet sich direkt, ohne sie jedes Mal aus einer Liste wählen zu müssen.",
+    "help.androidAppInstall":
+      "Nicht im Play Store: Wenn Android fragt, dem Browser erlauben, Apps zu installieren. Die App meldet sich, sobald es eine neue Version gibt. Benötigt Android 8 oder neuer.",
+    "help.androidAppDownload": "APK herunterladen",
+    "app.updateAvailable": "Eine neue Version der App ist verfügbar.",
+    "app.updateDownload": "Herunterladen",
     "help.inputs": "Eingaben & Bedienung",
     "help.input.switch": "Schalter",
     "help.input.switchDesc":

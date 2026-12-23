@@ -144,6 +144,30 @@ Auto-deployed on push to `main`: to https://licht.kellerbase.de by Forgejo (`.fo
 
 **Browser support:** anything with Web Bluetooth over HTTPS or `localhost` — Chrome, Edge, Chrome for Android. **Safari and every iOS browser are unsupported**, since Apple has never implemented the Web Bluetooth API; there is currently no way to control the lamp from an iPhone through this app.
 
+### Android app
+
+`frontend/android` is a Capacitor project that packs the same web build into an APK. In the app,
+`src/lib/nativeBluetooth.ts` provides `navigator.bluetooth` on top of Android's native BLE stack, so
+the rest of the frontend is unchanged. A lamp is then addressed by its fixed MAC address instead of
+Chrome's per-site device id, which Chrome can re-issue and which only reconnects to lamps it has
+seen recently.
+
+Forgejo CI builds it on every web deploy and publishes it as
+https://licht.kellerbase.de/android/Quarzlampe.apk (plus `version.json`, which the app checks for
+updates). Signing requires the repo secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`;
+without them, CI skips the APK. Every APK must be signed with the same key, otherwise Android
+refuses to install it as an update.
+
+Local build (JDK 21 + Android SDK):
+
+```bash
+cd frontend
+pnpm run android:sync
+cd android
+QL_KEYSTORE=/path/to/release.jks QL_KEYSTORE_PASSWORD=... ./gradlew assembleRelease
+# -> app/build/outputs/apk/release/app-release.apk  (without QL_KEYSTORE: unsigned)
+```
+
 ## Desktop app
 
 A Rust workspace (`desktop/`) with two pieces:

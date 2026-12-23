@@ -6,7 +6,16 @@
 # Pages, firmware CI, desktop builds for Windows/macOS, the desktop-latest release, HACS).
 #
 # The named volume keeps PlatformIO's toolchains and the .pio build dir between runs,
-# so only the first build downloads ESP-IDF and compiles everything.
+# so only the first build downloads ESP-IDF and compiles everything. The Android app's
+# JDK, SDK and Gradle caches live on the same volume (android-ci/).
+#
+# Android app: frontend/android wraps this same web build into an APK, published at
+# https://licht.kellerbase.de/android/Quarzlampe.apk (+ version.json for the app's own
+# update check). Signing needs two repo secrets - without them the APK step is skipped
+# and the web app deploys as before:
+#   ANDROID_KEYSTORE_BASE64    base64 of the release keystore (alias "quarzlampe")
+#   ANDROID_KEYSTORE_PASSWORD  its password (store and key)
+# The key must never change: Android only installs an update signed like the installed app.
 name: web
 on:
   push:
@@ -34,8 +43,13 @@ jobs:
       volumes: [steinlampe-platformio:/root/.platformio]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history: the commit count is the Android app's version code
       - name: Build firmware bundle + web app
         run: |
+          # Android version code, also baked into the web build (the app's update check)
+          git config --global --add safe.directory "$PWD"
+          export QL_VERSION_CODE=$(git rev-list --count HEAD)
           apt-get update -qq && apt-get install -y -qq python3-venv > /dev/null
           [ -x /root/.platformio/ci-venv/bin/pio ] || python3 -m venv /root/.platformio/ci-venv
           /root/.platformio/ci-venv/bin/pip install -q --upgrade platformio
@@ -48,8 +62,47 @@ jobs:
           cd frontend
           pnpm install --frozen-lockfile
           pnpm run build
-          mkdir -p ../dist-web
-          tar -czf ../dist-web/licht-web.tgz -C dist .
+      - name: Build Android app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set - skipping the Android app"
+            exit 0
+          fi
+          set -eu
+          git config --global --add safe.directory "$PWD"
+          CACHE=/root/.platformio/android-ci
+          mkdir -p "$CACHE"
+          # JDK 21 (Gradle/AGP) - Debian bookworm only ships 17
+          if [ ! -x "$CACHE/jdk/bin/java" ]; then
+            case "$(uname -m)" in aarch64) ARCH=aarch64 ;; *) ARCH=x64 ;; esac
+            curl -fsSL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/$ARCH/jdk/hotspot/normal/eclipse" -o /tmp/jdk.tgz
+            rm -rf "$CACHE/jdk" && mkdir -p "$CACHE/jdk"
+            tar -xzf /tmp/jdk.tgz -C "$CACHE/jdk" --strip-components=1
+          fi
+          export JAVA_HOME="$CACHE/jdk" PATH="$CACHE/jdk/bin:$PATH"
+          # Android SDK: an accepted license is enough, the Android Gradle plugin downloads
+          # the platform and build-tools it needs by itself (once, then cached here)
+          export ANDROID_HOME="$CACHE/sdk" GRADLE_USER_HOME="$CACHE/gradle"
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee' > "$ANDROID_HOME/licenses/android-sdk-license"
+          export QL_VERSION_CODE=$(git rev-list --count HEAD)
+          export QL_VERSION_NAME="$QL_VERSION_CODE-$(git rev-parse --short HEAD)"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.jks
+          export QL_KEYSTORE=/tmp/release.jks QL_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          cd frontend
+          pnpm exec cap sync android
+          (cd android && ./gradlew assembleRelease --no-daemon --console=plain)
+          rm -f /tmp/release.jks
+          mkdir -p dist/android
+          cp android/app/build/outputs/apk/release/app-release.apk dist/android/Quarzlampe.apk
+          printf '{"versionCode":%s,"versionName":"%s"}\n' "$QL_VERSION_CODE" "$QL_VERSION_NAME" > dist/android/version.json
+      - name: Pack web app
+        run: |
+          mkdir -p dist-web
+          tar -czf dist-web/licht-web.tgz -C frontend/dist .
       - uses: actions/upload-artifact@v3 # v4 does not run on Forgejo
         with: { name: licht-web, path: dist-web/licht-web.tgz, retention-days: 1 }
   deploy:
