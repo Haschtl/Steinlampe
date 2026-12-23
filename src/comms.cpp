@@ -588,6 +588,8 @@ static constexpr uint8_t BLE_MAX_CONCURRENT_CLIENTS = CONFIG_BT_NIMBLE_MAX_CONNE
 // Tracks connected conn_handles - the native API has no single "list all
 // connected peers" helper the way NimBLEServer::getPeerDevices() did.
 static std::vector<uint16_t> bleConnHandles;
+// When the most recent link was registered - see bleMayBePairing().
+static uint32_t bleLastConnectMs = 0;
 
 extern "C" void quarzlampeBleDisconnectEvent(uint16_t connHandle);
 static void resetBleCommandBuffer(); // fwd decl, defined near bufferBle/bleRxPending below
@@ -688,6 +690,19 @@ static bool bleLinkEncrypted(uint16_t connHandle)
 {
   struct ble_gap_conn_desc desc;
   return ble_gap_conn_find(connHandle, &desc) == 0 && desc.sec_state.encrypted;
+}
+
+// A link that isn't encrypted yet, and came up recently enough that it may still be in
+// its pairing exchange (the SM procedure times out after 30 s). The advertising backstop
+// in pollCommunications() holds off only then - not for the whole lifetime of every link.
+[[maybe_unused]] static bool bleMayBePairing()
+{
+  if (millis() - bleLastConnectMs > 35000)
+    return false;
+  for (uint16_t connHandle : bleConnHandles)
+    if (!bleLinkEncrypted(connHandle))
+      return true;
+  return false;
 }
 
 static void flushBleNotification()
@@ -1113,6 +1128,7 @@ static bool authorizeBleConn(uint16_t connHandle)
   if (std::find(bleConnHandles.begin(), bleConnHandles.end(), connHandle) == bleConnHandles.end())
   {
     bleConnHandles.push_back(connHandle);
+    bleLastConnectMs = millis();
     bleClientConnected = true;
   }
   // Belt-and-suspenders: BLE_GATT_CHR_F_WRITE_ENC on the characteristic
@@ -1495,6 +1511,7 @@ static int bleGapEvent(struct ble_gap_event *event, void *arg)
       if (ble_gap_conn_find(event->connect.conn_handle, &desc) != 0)
         break;
       bleConnHandles.push_back(event->connect.conn_handle);
+      bleLastConnectMs = millis();
       String addr = bleAddrToString(desc.peer_ota_addr);
       bleLastAddr = addr;
       bleClientConnected = true;
@@ -2062,9 +2079,9 @@ void pollCommunications()
   // Mesh's brief use of the radio actually ending, instead of relying on
   // an ADV_COMPLETE callback that may never fire.
   //
-  // Found on real hardware 2026-11-28: skip this entirely while any
-  // connection exists (bleConnHandles non-empty), not just when Mesh is
-  // mid-beacon. Without that guard, this kept calling startBleAdvertising()
+  // Found on real hardware 2026-11-28: skip this while a connection may still
+  // be pairing (see bleMayBePairing()), not just when Mesh is mid-beacon.
+  // Without that guard, this kept calling startBleAdvertising()
   // (ble_gap_adv_set_fields()+ble_gap_adv_start()) every 250ms even while a
   // just-connected real phone was still mid-SMP-pairing on that same
   // connection - queuing GAP housekeeping onto the same single NimBLE host
@@ -2073,16 +2090,23 @@ void pollCommunications()
   // full 30s SM procedure timeout (BLE_SM_TIMEOUT_MS in ble_sm.c) and
   // failed with BLE_HS_ETIMEOUT. The existing event-driven call sites in
   // bleGapEvent() already only re-arm once pairing has actually finished
-  // (or failed) on a given connection - this backstop's own job is just to
-  // recover from Mesh's idle-time theft when nothing is connected at all,
-  // so skipping it whenever a connection is in flight costs nothing.
+  // (or failed) on a given connection.
+  //
+  // 2026-12-23: it used to skip for as long as ANY connection existed. Then
+  // one connected client (e.g. a PC that auto-connects the lamp's MIDI
+  // service) made the lamp invisible to everyone else as soon as Mesh's
+  // first beacon took the slot - verified: 0 advertising reports in 30 s
+  // while connected, 79 after disconnecting. Phones then timed out
+  // connecting to a remembered lamp. Connections that came in through
+  // Mesh's own advertising never reach the ENC_CHANGE re-arm at all, so this
+  // backstop is the only thing that brings classic advertising back for them.
   {
     static uint32_t lastClassicAdvCheckMs = 0;
     uint32_t nowMs = millis();
     if (nowMs - lastClassicAdvCheckMs >= 250)
     {
       lastClassicAdvCheckMs = nowMs;
-      if (bleShouldAdvertiseClassic() && bleConnHandles.empty())
+      if (bleShouldAdvertiseClassic() && (int)bleConnHandles.size() < BLE_MAX_CONCURRENT_CLIENTS && !bleMayBePairing())
         startBleAdvertising();
     }
   }
