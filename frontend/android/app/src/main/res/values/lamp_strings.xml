@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="state_on">On · %1$d %%</string>
+    <string name="state_off">Off</string>
+    <string name="widget_description">Switch a lamp, change its brightness and load profiles</string>
+    <string name="widget_no_lamp">Tap to set up</string>
+    <string name="widget_pick_lamp">Which lamp?</string>
+    <string name="no_lamps_yet">Connect to a lamp in the app first - it then shows up here.</string>
+    <string name="tile_label">Lamp %1$d</string>
+    <string name="tile_unassigned">Assign a lamp in the app</string>
+    <string name="nfc_no_lamp">No lamp released for NFC - turn on "Tasker &amp; NFC" for the lamp in the app.</string>
+    <string name="nfc_read_only">This tag is write-protected</string>
+    <string name="nfc_too_small">This tag is too small</string>
+    <string name="nfc_unsupported">This tag can\'t be written</string>
+    <string name="err_timeout">Timed out - is the lamp switched on and in range?</string>
+    <string name="err_permission">Bluetooth permission missing - open the app and connect once</string>
+    <string name="err_bt_off">Bluetooth is off</string>
+    <string name="err_unknown_lamp">Unknown lamp</string>
+    <string name="err_connect">Connection failed (%1$d)</string>
+    <string name="err_not_a_lamp">This device is not a Quarzlampe</string>
+    <string name="err_send">Command could not be sent</string>
+    <string name="err_rejected">The lamp refused the command (%1$d)</string>
+    <string name="widget_preview_state">On · 60 %</string>
+</resources>

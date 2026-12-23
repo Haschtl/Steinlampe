@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="state_on">An · %1$d %%</string>
+    <string name="state_off">Aus</string>
+    <string name="widget_description">Lampe schalten, Helligkeit ändern und Profile laden</string>
+    <string name="widget_no_lamp">Zum Einrichten tippen</string>
+    <string name="widget_pick_lamp">Welche Lampe?</string>
+    <string name="no_lamps_yet">Verbinde dich erst in der App mit einer Lampe - dann erscheint sie hier.</string>
+    <string name="tile_label">Lampe %1$d</string>
+    <string name="tile_unassigned">In der App eine Lampe zuordnen</string>
+    <string name="nfc_no_lamp">Keine Lampe für NFC freigegeben - in der App bei der Lampe \"Tasker &amp; NFC\" einschalten.</string>
+    <string name="nfc_read_only">Dieser Tag ist schreibgeschützt</string>
+    <string name="nfc_too_small">Dieser Tag ist zu klein</string>
+    <string name="nfc_unsupported">Dieser Tag kann nicht beschrieben werden</string>
+    <string name="err_timeout">Zeitüberschreitung - ist die Lampe an und in Reichweite?</string>
+    <string name="err_permission">Bluetooth-Berechtigung fehlt - App öffnen und einmal verbinden</string>
+    <string name="err_bt_off">Bluetooth ist ausgeschaltet</string>
+    <string name="err_unknown_lamp">Unbekannte Lampe</string>
+    <string name="err_connect">Verbindung fehlgeschlagen (%1$d)</string>
+    <string name="err_not_a_lamp">Das Gerät ist keine Quarzlampe</string>
+    <string name="err_send">Befehl konnte nicht gesendet werden</string>
+    <string name="err_rejected">Die Lampe hat den Befehl abgelehnt (%1$d)</string>
+    <string name="widget_preview_state">An · 60 %</string>
+</resources>

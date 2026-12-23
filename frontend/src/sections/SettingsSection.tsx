@@ -10,6 +10,8 @@ import { Trans } from '@/i18n';
 import { useConnection } from '@/context/connection';
 import { useStatusGroupFetch } from '@/hooks/useStatusGroupFetch';
 import { DeviceBTCard } from '@/cards/DeviceBTCard';
+import { AndroidFeaturesCard } from '@/cards/AndroidFeaturesCard';
+import { hasLampBridge } from '@/lib/lampBridge';
 
 function DevOptionsCard() {
   const { devLogVisible, setDevLogVisible } = useConnection();
@@ -96,6 +98,7 @@ export function SettingsSection() {
     <div className="space-y-4">
       <DeviceBTCard />
       <MeshProvisioningCard />
+      {hasLampBridge() && <AndroidFeaturesCard />}
       <UISettingsCard />
       <BackupRestoreCard />
       <OtaUpdateCard />

@@ -11,6 +11,7 @@ import { useConnection } from './context/connection';
 import { Trans, useI18n } from './i18n';
 import { AnimatedOutlet } from './components/PageTransition';
 import { androidUpdateAvailable, isAndroidApp, runAndroidUpdate } from './lib/appUpdate';
+import { LampBridge } from './lib/lampBridge';
 
 const NAV_INACTIVE_CLASS =
   'border-border text-text hover:border-accent hover:text-accent bg-panel/10 hover:bg-panel/60 focus-visible:bg-panel/70';
@@ -69,6 +70,12 @@ export function RootLayout() {
   useEffect(() => {
     if (!status.connected) setShowConnectOverlay(true);
   }, [status.connected]);
+
+  // Android app: widgets, tiles etc. show the lamps under the names given here.
+  useEffect(() => {
+    if (!isAndroidApp()) return;
+    LampBridge.setLampNames({ names: knownDevices }).catch(() => undefined);
+  }, [knownDevices]);
 
   // Android app: offer a newer version once per start; it updates itself in place.
   useEffect(() => {

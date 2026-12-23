@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="12dp" android:gravity="center_vertical"
+    android:background="@drawable/widget_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+
+        <ImageView
+            android:id="@+id/widget_power"
+            android:layout_width="48dp" android:layout_height="48dp"
+            android:padding="12dp"
+            android:src="@drawable/ic_power"
+            android:background="@drawable/widget_power_off"
+            android:contentDescription="On/Off" />
+
+        <LinearLayout
+            android:id="@+id/widget_info"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:layout_marginStart="12dp" android:orientation="vertical">
+            <TextView
+                android:id="@+id/widget_name"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="@string/app_name"
+                android:textColor="#FFE2E8F0" android:textSize="16sp" android:textStyle="bold"
+                android:maxLines="1" android:ellipsize="end" />
+            <TextView
+                android:id="@+id/widget_state"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="@string/widget_preview_state"
+                android:textColor="#FF94A3B8" android:textSize="13sp" android:maxLines="1" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="40dp"
+        android:layout_marginTop="10dp" android:orientation="horizontal">
+        <TextView android:id="@+id/widget_bri_down" style="@style/WidgetChip" android:text="−" android:textSize="20sp" />
+        <TextView android:id="@+id/widget_bri_up" style="@style/WidgetChip" android:text="+" android:textSize="20sp" />
+        <TextView android:id="@+id/widget_p1" style="@style/WidgetChip" android:text="P1" />
+        <TextView android:id="@+id/widget_p2" style="@style/WidgetChip" android:text="P2" />
+        <TextView android:id="@+id/widget_p3" style="@style/WidgetChip" android:text="P3" />
+    </LinearLayout>
+</LinearLayout>

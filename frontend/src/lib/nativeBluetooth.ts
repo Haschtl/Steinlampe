@@ -13,6 +13,7 @@
  * directly - so a remembered lamp stays reachable without the chooser.
  */
 import { BleClient, type BleDevice, type RequestBleDeviceOptions } from '@capacitor-community/bluetooth-le';
+import { LampBridge } from './lampBridge';
 
 const STORE_KEY = 'ql-native-ble-devices';
 const CONNECT_TIMEOUT_MS = 15000;
@@ -192,6 +193,8 @@ class NativeGattServer {
       }
       // The lamp dropped the link while bonding (e.g. it refused an untrusted phone).
       if (!this.connected) throw networkError('GATT Server is disconnected.');
+      // Known to the app's widgets, tiles, notifications etc. from now on.
+      LampBridge.rememberLamp({ id, name: this.device.name }).catch(() => undefined);
       this.services = new Map(
         svcs.map((s) => {
           const su = norm(s.uuid);
@@ -248,6 +251,7 @@ class NativeDevice extends EventTarget {
     delete r[this.id];
     saveRemembered(r);
     devices.delete(this.id);
+    LampBridge.forgetLamp({ id: this.id }).catch(() => undefined);
   }
 }
 

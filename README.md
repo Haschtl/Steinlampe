@@ -158,6 +158,32 @@ updates). Signing requires the repo secrets `ANDROID_KEYSTORE_BASE64` and `ANDRO
 without them, CI skips the APK. Every APK must be signed with the same key, otherwise Android
 refuses to install it as an update.
 
+#### Phone features
+
+The app adds Android-only features, each switched on per lamp under Settings → Phone features
+(native code in `frontend/android/app/src/main/java/de/kellerbase/quarzlampe/`, settings in
+`lamp/LampConfig.java`):
+
+| Feature | What it does |
+| --- | --- |
+| Quick settings tiles | Three tiles ("Lamp 1–3"); each lamp can be assigned to one, a tap toggles it. |
+| Home screen widget | Power, brightness −/+, profiles 1–3; the lamp is chosen when placing the widget. |
+| Notifications | Selected apps make the lamp blink (`notify [pattern]`), not during Do Not Disturb. Needs notification access. |
+| Alarm sync | Starts a sunrise (`wake <sec> bri=X`) the chosen number of minutes before the phone's next alarm. |
+| Tasker & NFC | Other apps and NFC tags may send a fixed set of commands (on/off/toggle/bri/mode/profile load/…; never setup or reset commands). |
+
+Each action opens a short BLE connection of its own, so it works even when the app is closed.
+
+Tasker (*Send Intent*, target *Broadcast Receiver*):
+
+```text
+Action:  de.kellerbase.quarzlampe.COMMAND
+Extra:   command:toggle            # several commands separated by ";", e.g. "on; bri 40"
+Extra:   lamp:Wohnzimmer           # name or MAC; without it: every lamp with automation enabled
+```
+
+NFC tags are written from the app and contain `quarzlampe://cmd?c=<command>&lamp=<MAC>`.
+
 Local build (JDK 21 + Android SDK):
 
 ```bash
