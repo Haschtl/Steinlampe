@@ -47,9 +47,6 @@ jobs:
           fetch-depth: 0 # full history: the commit count is the Android app's version code
       - name: Build firmware bundle + web app
         run: |
-          # Android version code, also baked into the web build (the app's update check)
-          git config --global --add safe.directory "$PWD"
-          export QL_VERSION_CODE=$(git rev-list --count HEAD)
           apt-get update -qq && apt-get install -y -qq python3-venv > /dev/null
           [ -x /root/.platformio/ci-venv/bin/pio ] || python3 -m venv /root/.platformio/ci-venv
           /root/.platformio/ci-venv/bin/pip install -q --upgrade platformio
