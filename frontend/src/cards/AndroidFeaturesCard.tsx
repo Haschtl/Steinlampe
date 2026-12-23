@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'react-toastify';
-import { AlarmClock, Bell, LayoutGrid, Nfc, SquareChevronDown, Workflow } from 'lucide-react';
+import { AlarmClock, Bell, LayoutGrid, Nfc, PhoneCall, SquareChevronDown, Workflow } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Collapsible } from '@/components/ui/collapsible';
@@ -90,6 +90,7 @@ export function AndroidFeaturesCard() {
 
   const ids = config ? Object.keys(config.lamps) : [];
   const anyNotify = ids.some((id) => config?.lamps[id].notify?.enabled);
+  const anyOnAir = ids.some((id) => config?.lamps[id].onAir);
   const anyWake = ids.some((id) => config?.lamps[id].wake?.enabled);
 
   return (
@@ -102,9 +103,13 @@ export function AndroidFeaturesCard() {
           <p className="text-muted">{t('android.noLamps', 'Connect to a lamp once - then you can choose here what your phone may do with it.')}</p>
         ) : (
           <>
-            {anyNotify && !notifyAccess && (
+            {(anyNotify || anyOnAir) && !notifyAccess && (
               <PermissionRow
-                text={t('android.notifyAccessMissing', 'To blink on notifications, the app needs access to your notifications.')}
+                text={
+                  anyNotify
+                    ? t('android.notifyAccessMissing', 'To blink on notifications, the app needs access to your notifications.')
+                    : t('android.onAirAccessMissing', 'To notice calls while the app is closed, it needs access to your notifications.')
+                }
                 action={t('android.allow', 'Allow')}
                 onClick={() => LampBridge.openNotificationAccess()}
               />
@@ -197,6 +202,7 @@ function LampPanel({
   const active = [
     lamp.tile ? LayoutGrid : null,
     notify.enabled ? Bell : null,
+    lamp.onAir ? PhoneCall : null,
     wake.enabled ? AlarmClock : null,
     lamp.automation ? Workflow : null,
   ].filter(Boolean) as (typeof Bell)[];
@@ -277,6 +283,19 @@ function LampPanel({
             onChange={(apps) => update(id, (l) => ({ ...l, notify: { ...notify, apps } }))}
             t={t}
           />
+        </div>
+
+        {/* On-Air */}
+        <div>
+          <Toggle
+            icon={PhoneCall}
+            label={t('android.onAir', 'On-Air during calls')}
+            checked={!!lamp.onAir}
+            onChange={(v) => update(id, (l) => ({ ...l, onAir: v }))}
+          />
+          <p className="pl-6 text-xs text-muted">
+            {t('android.onAirHint', 'On while you are on a call - phone, WhatsApp, Signal, Teams, Zoom & co. - and off again afterwards.')}
+          </p>
         </div>
 
         {/* Alarm sync */}

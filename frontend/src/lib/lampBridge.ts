@@ -9,6 +9,8 @@ export type LampFeatures = {
   automation?: boolean;
   notify?: { enabled: boolean; apps: string[]; pattern: string };
   wake?: { enabled: boolean; leadMin: number; bri: number };
+  /** On while a call is running, off again afterwards. */
+  onAir?: boolean;
   state?: { on: boolean; bri: number; at: number };
 };
 

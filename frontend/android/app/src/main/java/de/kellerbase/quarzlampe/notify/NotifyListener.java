@@ -35,7 +35,28 @@ public class NotifyListener extends NotificationListenerService {
     }
 
     @Override
+    public void onListenerConnected() {
+        OnAir.start(this);
+    }
+
+    @Override
+    public void onListenerDisconnected() {
+        OnAir.stop();
+    }
+
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn) {
+        if (isCall(sbn)) OnAir.check(this);
+    }
+
+    private static boolean isCall(StatusBarNotification sbn) {
+        Notification n = sbn == null ? null : sbn.getNotification();
+        return n != null && Notification.CATEGORY_CALL.equals(n.category);
+    }
+
+    @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
+        if (isCall(sbn)) OnAir.check(this);
         if (sbn == null || getPackageName().equals(sbn.getPackageName())) return;
         Notification n = sbn.getNotification();
         if (n == null || sbn.isOngoing()) return;

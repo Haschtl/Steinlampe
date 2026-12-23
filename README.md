@@ -169,6 +169,7 @@ The app adds Android-only features, each switched on per lamp under Settings →
 | Quick settings tiles | Three tiles ("Lamp 1–3"); each lamp can be assigned to one, a tap toggles it. |
 | Home screen widget | Power, brightness −/+, profiles 1–3; the lamp is chosen when placing the widget. |
 | Notifications | Selected apps make the lamp blink (`notify [pattern]`), not during Do Not Disturb. Needs notification access. |
+| On-Air | Switches the lamp on while a call is running (phone, WhatsApp, Signal, Teams, Zoom, …; detected by the phone's audio mode) and off again afterwards. Needs notification access. |
 | Alarm sync | Starts a sunrise (`wake <sec> bri=X`) the chosen number of minutes before the phone's next alarm. |
 | Tasker & NFC | Other apps and NFC tags may send a fixed set of commands (on/off/toggle/bri/mode/profile load/…; never setup or reset commands). |
 

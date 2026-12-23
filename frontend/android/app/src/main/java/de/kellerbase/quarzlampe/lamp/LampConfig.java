@@ -21,6 +21,7 @@ import org.json.JSONObject;
  *       "automation": false,                        // Tasker + NFC may control it
  *       "notify": { "enabled": false, "apps": ["com.whatsapp"], "pattern": "" },
  *       "wake": { "enabled": false, "leadMin": 20, "bri": 0 },  // bri 0 = lamp's own
+ *       "onAir": false,                             // on while a call is running (notify/OnAir)
  *       "state": { "on": true, "bri": 60, "at": 1700000000000 } // last seen, for widgets/tiles
  *   } } }
  * </pre>
@@ -83,10 +84,10 @@ public final class LampConfig {
         }
     }
 
-    /**
-     * Applies settings from the web UI. Per-lamp "state" is owned natively (the web UI's copy
-     * can be stale), so it is kept from the stored document.
-     */
+    /** Per-lamp fields only the native side writes; the web UI's copy of them can be stale. */
+    private static final String[] NATIVE_FIELDS = {"state", "wakeFiredFor", "wakeRetryAt"};
+
+    /** Applies settings from the web UI, keeping the natively owned fields from the stored document. */
     public static void replaceSettings(Context ctx, JSONObject incoming) {
         edit(ctx, (c) -> {
             JSONObject oldLamps = c.optJSONObject("lamps");
@@ -97,8 +98,10 @@ public final class LampConfig {
                 String id = it.next();
                 JSONObject old = oldLamps == null ? null : oldLamps.optJSONObject(id);
                 JSONObject lamp = newLamps.getJSONObject(id);
-                if (old != null && old.has("state")) lamp.put("state", old.get("state"));
-                else lamp.remove("state");
+                for (String k : NATIVE_FIELDS) {
+                    if (old != null && old.has(k)) lamp.put(k, old.get(k));
+                    else lamp.remove(k);
+                }
             }
             c.put("lamps", newLamps);
             if (incoming.has("lastLamp")) c.put("lastLamp", incoming.get("lastLamp"));
