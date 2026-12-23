@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Link2, Zap } from 'lucide-react';
-import { toast } from 'react-toastify';
+import { Check, Link2, Zap } from 'lucide-react';
+import { useFlash } from '@/lib/notify';
 import { Trans, useI18n } from '@/i18n';
 import { useConnection } from '@/context/connection';
 import { ANDROID_APK_URL, androidUpdateAvailable, installedAndroidVersion, isAndroidApp, latestAndroidVersion, runAndroidUpdate } from '@/lib/appUpdate';
@@ -62,16 +62,15 @@ export function HelpSection() {
   const { status, connectSerial } = useConnection();
   const midi = midiMapping;
 
+  const lastLampId = localStorage.getItem('ql-last-device-id');
+  const [linkCopied, flashLinkCopied] = useFlash(2000);
   const copyConnectLink = async () => {
-    const id = localStorage.getItem('ql-last-device-id');
-    if (!id) {
-      toast.info(t('help.connectLinkNoDevice', 'Connect to a lamp once to create a link.'));
-      return;
-    }
+    const id = lastLampId;
+    if (!id) return;
     const url = `${window.location.origin}${window.location.pathname}?bleId=${encodeURIComponent(id)}`;
     try {
       await navigator.clipboard.writeText(url);
-      toast.success(t('help.connectLinkCopied', 'Connect link copied to clipboard.'));
+      flashLinkCopied();
     } catch {
       // Clipboard API is unavailable in insecure contexts; surface the URL so it can be copied manually.
       window.prompt(t('help.copyConnectLink', 'Copy connect link'), url);
@@ -193,10 +192,13 @@ export function HelpSection() {
                 Creates a link with this lamp's id (?bleId=…). Opening it auto-connects to this lamp. Works only in this browser, where the lamp was paired before.
               </Trans>
             </p>
-            <Button type="button" variant="ghost" size="sm" className="mt-3" onClick={copyConnectLink}>
-              <Link2 className="mr-2 h-4 w-4" />
-              <Trans k="help.copyConnectLink">Copy connect link</Trans>
+            <Button type="button" variant="ghost" size="sm" className="mt-3" onClick={copyConnectLink} disabled={!lastLampId}>
+              {linkCopied ? <Check className="mr-2 h-4 w-4 text-accent" /> : <Link2 className="mr-2 h-4 w-4" />}
+              {linkCopied ? t('btn.copied', 'Copied') : <Trans k="help.copyConnectLink">Copy connect link</Trans>}
             </Button>
+            {!lastLampId && (
+              <p className="mt-2 text-xs text-muted">{t('help.connectLinkNoDevice', 'Connect to a lamp once to create a link.')}</p>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -394,6 +396,7 @@ function AndroidAppUpdate() {
   const { t } = useI18n();
   const [installed, setInstalled] = useState('');
   const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<'current' | 'unreachable' | null>(null);
   useEffect(() => {
     installedAndroidVersion()
       .then((v) => setInstalled(v.versionName))
@@ -401,13 +404,14 @@ function AndroidAppUpdate() {
   }, []);
   const check = async () => {
     setBusy(true);
+    setResult(null);
     try {
       if (!(await latestAndroidVersion())) {
-        toast.error(t('app.updateUnreachable', 'Could not check for updates - no connection?'));
+        setResult('unreachable');
         return;
       }
       if (await androidUpdateAvailable()) await runAndroidUpdate(t);
-      else toast.success(t('app.updateCurrent', 'The app is up to date.'));
+      else setResult('current');
     } finally {
       setBusy(false);
     }
@@ -422,6 +426,13 @@ function AndroidAppUpdate() {
       <Button size="sm" onClick={check} disabled={busy}>
         {t('app.updateCheck', 'Check for updates')}
       </Button>
+      {result && (
+        <span className={`text-xs ${result === 'current' ? 'text-accent' : 'text-red-400'}`}>
+          {result === 'current'
+            ? `✓ ${t('app.updateCurrent', 'The app is up to date.')}`
+            : t('app.updateUnreachable', 'Could not check for updates - no connection?')}
+        </span>
+      )}
     </div>
   );
 }

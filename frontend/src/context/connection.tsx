@@ -1,5 +1,5 @@
 import { createContext, ReactNode, useContext, useMemo, useState } from 'react';
-import { useBle } from '@/hooks/useBle';
+import { useBle, type ConnectionIssue } from '@/hooks/useBle';
 import { useSerial } from '@/hooks/useSerial';
 
 type TransportType = 'ble' | 'serial' | null;
@@ -20,6 +20,8 @@ type ConnectionContextValue = {
   setDevLogVisible: (v: boolean) => void;
   autoReconnectState: 'idle' | 'connecting' | 'failed';
   autoReconnectDeviceName: string;
+  issue: ConnectionIssue | null;
+  pairPending: boolean;
   knownDevices: Record<string, string>;
   forgetDevice: (id: string) => void;
   renameDevice: (id: string, name: string) => void;
@@ -85,6 +87,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       setDevLogVisible,
       autoReconnectState: ble.autoReconnectState,
       autoReconnectDeviceName: ble.autoReconnectDeviceName,
+      issue: transport === 'serial' ? null : ble.issue,
+      pairPending: ble.pairPending,
       knownDevices: ble.knownDevices,
       forgetDevice: ble.forgetDevice,
       renameDevice: ble.renameDevice,

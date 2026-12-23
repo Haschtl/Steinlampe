@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Save } from 'lucide-react';
-import { toast } from 'react-toastify';
+import { notify } from '@/lib/notify';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -151,8 +151,10 @@ export function ProfileSlotsCard({ profileSlot, setProfileSlot }: { profileSlot:
       })
       .catch((e) => {
         console.warn(e);
-        const msg = e instanceof Error ? e.message : String(e);
-        toast.error(t('err.profileLoadFailed', 'Profil konnte nicht geladen werden') + ': ' + msg);
+        notify.failed(t('err.profileLoadFailed', "Couldn't load the profile."), {
+          id: 'cmd-failed',
+          action: { label: t('btn.retry', 'Retry'), onClick: () => handleLoad(slot) },
+        });
       });
   };
 
@@ -164,8 +166,10 @@ export function ProfileSlotsCard({ profileSlot, setProfileSlot }: { profileSlot:
       .then(() => setTimeout(refreshPreviews, 200))
       .catch((e) => {
         console.warn(e);
-        const msg = e instanceof Error ? e.message : String(e);
-        toast.error(t('err.profileSaveFailed', 'Profil konnte nicht gespeichert werden') + ': ' + msg);
+        notify.failed(t('err.profileSaveFailed', "Couldn't save the profile."), {
+          id: 'cmd-failed',
+          action: { label: t('btn.retry', 'Retry'), onClick: () => handleSaveConfirmed(slot) },
+        });
       });
   };
 

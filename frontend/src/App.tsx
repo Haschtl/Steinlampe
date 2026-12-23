@@ -2,10 +2,10 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Bluetooth, Copy, Filter, HelpCircle, Home, Loader2, LogOut, Radio, Send, Settings, Trash2, Wand2, Wrench, Sliders } from 'lucide-react';
+import { Bluetooth, Check, Copy, Filter, Hand, HelpCircle, Home, Loader2, LogOut, Radio, Send, Settings, Trash2, Wand2, Wrench, Sliders } from 'lucide-react';
 import { X } from 'lucide-react';
-import { ToastContainer, toast } from 'react-toastify';
-import 'react-toastify/dist/ReactToastify.css';
+import { Notifier, notify, useFlash } from './lib/notify';
+import { ConnectionLine } from './components/ConnectionLine';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useConnection } from './context/connection';
 import { Trans, useI18n } from './i18n';
@@ -33,6 +33,8 @@ export function RootLayout() {
     knownDevices,
     autoReconnectState,
     autoReconnectDeviceName,
+    issue,
+    pairPending,
     disconnect,
     refreshStatus,
     sendCmd,
@@ -45,6 +47,22 @@ export function RootLayout() {
   const [commandHistory, setCommandHistory] = useState<string[]>([]);
   const [showConnectOverlay, setShowConnectOverlay] = useState(true);
   const [pendingCfg, setPendingCfg] = useState<string | null>(null);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [logCopied, flashLogCopied] = useFlash();
+  const connectingTo = status.connecting || autoReconnectState === 'connecting' ? autoReconnectDeviceName || '' : null;
+  const retryIssue = (i: NonNullable<typeof issue>) => {
+    if (i.id && knownDevices[i.id]) connectKnownBleDevice(i.id);
+    else setShowConnectOverlay(true);
+  };
+  // The lamp's own confirmation window (BLE_PAIR_TIMEOUT_MS in the firmware).
+  const [pairLeft, setPairLeft] = useState(20);
+  useEffect(() => {
+    if (!pairPending) return;
+    const until = Date.now() + 20000;
+    setPairLeft(20);
+    const iv = setInterval(() => setPairLeft(Math.max(0, Math.ceil((until - Date.now()) / 1000))), 500);
+    return () => clearInterval(iv);
+  }, [pairPending]);
 
   const iconHref = `${import.meta.env.BASE_URL}icon-lamp.svg`;
   const headerTitle =
@@ -81,25 +99,7 @@ export function RootLayout() {
   useEffect(() => {
     if (!isAndroidApp()) return;
     androidUpdateAvailable().then((newer) => {
-      if (!newer) return;
-      toast.info(
-        ({ closeToast }) => (
-          <span>
-            {t('app.updateAvailable', 'A new version of the app is available.')}{' '}
-            <button
-              type="button"
-              className="font-semibold underline"
-              onClick={() => {
-                closeToast?.();
-                runAndroidUpdate(t);
-              }}
-            >
-              {t('app.updateNow', 'Update')}
-            </button>
-          </span>
-        ),
-        { autoClose: false, toastId: 'app-update' },
-      );
+      if (newer && localStorage.getItem('ql-update-dismissed') !== newer) setUpdateVersion(newer);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -223,16 +223,24 @@ export function RootLayout() {
                 <h2 className="mb-4 text-center text-2xl font-semibold text-text drop-shadow">
                   <Trans k="title.app">Quarzlampe</Trans>
                 </h2>
-                <p className={`text-center text-muted text-sm ${autoReconnectState !== 'idle' ? 'mb-2' : 'mb-6'}`}>
-                  Verbinden oder überspringen, um die App anzuschauen.
+                <p className={`text-center text-muted text-sm ${connectingTo !== null || issue ? 'mb-2' : 'mb-6'}`}>
+                  {t('connect.intro', 'Connect, or skip to look around the app.')}
                 </p>
-                {autoReconnectState !== 'idle' && (
-                  <p className="mb-4 text-center text-[11px] text-muted/60">
-                    {autoReconnectState === 'connecting'
-                      ? t('status.autoReconnecting', 'Verbinde automatisch mit {name}…').replace('{name}', autoReconnectDeviceName)
-                      : t('status.autoReconnectFailed', 'Automatische Verbindung mit {name} fehlgeschlagen').replace('{name}', autoReconnectDeviceName)}
-                  </p>
-                )}
+                <ConnectionLine
+                  issue={issue}
+                  connectingTo={connectingTo}
+                  onRetry={(i) => {
+                    if (i.id && knownDevices[i.id]) {
+                      setShowConnectOverlay(false);
+                      connectKnownBleDevice(i.id);
+                    }
+                  }}
+                  onSearch={() => {
+                    setShowConnectOverlay(false);
+                    connectBle();
+                  }}
+                  className="mb-4 justify-center"
+                />
                 {Object.keys(knownDevices || {}).length > 0 && (
                   <div className="mb-5 flex flex-col gap-2">
                     {Object.entries(knownDevices).map(([id, name]) => (
@@ -292,8 +300,25 @@ export function RootLayout() {
                 transition={{ duration: 0.3, ease: "easeOut" }}
                 className="flex flex-col items-center gap-3 rounded-3xl border border-border/80 bg-panel/90 p-6 shadow-2xl"
               >
-                <Loader2 className="h-8 w-8 animate-spin text-accent" />
-                <p className="text-sm text-muted">{t('status.loadingState', 'Loading lamp status…')}</p>
+                {pairPending ? (
+                  <>
+                    <Hand className="h-8 w-8 text-accent" />
+                    <p className="text-base font-semibold text-text">{t('pair.title', 'Confirm at the lamp')}</p>
+                    <p className="max-w-xs text-center text-sm text-muted">
+                      {t('pair.body', 'Flip the switch on the lamp once or turn its knob a little - then it remembers this device.')}
+                    </p>
+                    <p className="text-xs tabular-nums text-muted">
+                      {pairLeft > 0
+                        ? t('pair.left', '{s} s left').replace('{s}', String(pairLeft))
+                        : t('pair.expired', 'Time is up - connect again to retry.')}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Loader2 className="h-8 w-8 animate-spin text-accent" />
+                    <p className="text-sm text-muted">{t('status.loadingState', 'Loading lamp status…')}</p>
+                  </>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -320,6 +345,9 @@ export function RootLayout() {
                 <h1 className="text-xl font-semibold tracking-wide">
                   {headerTitle}
                 </h1>
+                {!status.connected && (
+                  <ConnectionLine issue={issue} connectingTo={connectingTo} onRetry={retryIssue} onSearch={connectBle} />
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {status.connected ? (
@@ -343,6 +371,33 @@ export function RootLayout() {
                 )}
               </div>
             </div>
+
+            {updateVersion && (
+              <div className="flex items-center gap-3 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-sm">
+                <span className="min-w-0 flex-1">{t('app.updateAvailable', 'A new version of the app is available.')}</span>
+                <button
+                  type="button"
+                  className="shrink-0 font-semibold text-accent hover:underline"
+                  onClick={() => {
+                    setUpdateVersion(null);
+                    runAndroidUpdate(t);
+                  }}
+                >
+                  {t('app.updateNow', 'Update')}
+                </button>
+                <button
+                  type="button"
+                  className="shrink-0 text-muted hover:text-text"
+                  title={t('btn.later', 'Later')}
+                  onClick={() => {
+                    localStorage.setItem('ql-update-dismissed', updateVersion);
+                    setUpdateVersion(null);
+                  }}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2">
               {tabs.map((tab) => (
@@ -551,13 +606,13 @@ export function RootLayout() {
                         .join('\n');
                       try {
                         await navigator.clipboard.writeText(text);
-                        toast.success(t('log.copied', 'Log copied'));
-                      } catch (e) {
-                        toast.error(t('log.copyFailed', 'Copy failed') + ': ' + (e instanceof Error ? e.message : String(e)));
+                        flashLogCopied();
+                      } catch {
+                        notify.failed(t('log.copyFailed', "Couldn't copy the log."));
                       }
                     }}
                   >
-                    <Copy className="h-3.5 w-3.5" />
+                    {logCopied ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
                   </Button>
                 </div>
                 <div
@@ -627,14 +682,7 @@ export function RootLayout() {
           </div>
         </footer>
         )}
-        <ToastContainer
-          position="bottom-right"
-          newestOnTop
-          closeOnClick
-          pauseOnFocusLoss
-          draggable
-          theme="dark"
-        />
+        <Notifier />
       </div>
     </>
   );

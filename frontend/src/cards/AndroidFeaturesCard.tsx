@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { toast } from 'react-toastify';
+import { notify as message } from '@/lib/notify';
 import { AlarmClock, Bell, LayoutGrid, Nfc, PhoneCall, SquareChevronDown, Workflow } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -82,7 +82,10 @@ export function AndroidFeaturesCard() {
       saveTimer.current = setTimeout(() => {
         LampBridge.setConfig({ config: next })
           .then(() => LampBridge.alarmInfo().then(setAlarm))
-          .catch((e) => toast.error(String(e)));
+          .catch((e) => {
+            console.warn(e);
+            message.failed(t('android.saveFailed', "Couldn't save the setting."));
+          });
       }, 300);
       return next;
     });
@@ -208,7 +211,7 @@ function LampPanel({
   ].filter(Boolean) as (typeof Bell)[];
 
   const tryCmd = (command: string) =>
-    LampBridge.test({ id, command }).catch((e) => toast.error(e instanceof Error ? e.message : String(e)));
+    LampBridge.test({ id, command }).catch((e) => message.failed(e instanceof Error ? e.message : String(e)));
 
   return (
     <Collapsible
@@ -378,8 +381,11 @@ function AppPickerDialog({
         appsCache = a;
         setApps(a);
       })
-      .catch((e) => toast.error(String(e)));
-  }, [open, apps]);
+      .catch((e) => {
+        console.warn(e);
+        message.failed(t('android.appsFailed', "Couldn't load the list of apps."));
+      });
+  }, [open, apps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Chosen apps first, so they're easy to review and remove.
   const shown = useMemo(() => {
@@ -435,10 +441,11 @@ function NfcWriteDialog({
 }) {
   const [cmd, setCmd] = useState('toggle');
   const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!waiting) return;
-    const sub = LampBridge.addListener('nfcError', (e) => toast.error(e.error));
+    const sub = LampBridge.addListener('nfcError', (e) => setError(e.error));
     return () => {
       sub.then((s) => s.remove());
     };
@@ -446,13 +453,14 @@ function NfcWriteDialog({
 
   const start = () => {
     setWaiting(true);
+    setError(null);
     LampBridge.writeNfcTag({ uri: nfcCommandUri(cmd, lampId) })
       .then(() => {
-        toast.success(t('android.nfcDone', 'Tag written - hold the phone to it to use it.'));
+        message.done(t('android.nfcDone', 'Tag written - hold the phone to it to use it.'));
         onOpenChange(false);
       })
       .catch((e) => {
-        if ((e as { code?: string })?.code !== 'CANCELLED') toast.error(e instanceof Error ? e.message : String(e));
+        if ((e as { code?: string })?.code !== 'CANCELLED') setError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => setWaiting(false));
   };
@@ -473,6 +481,7 @@ function NfcWriteDialog({
               : t('android.nfcDesc', 'Choose what happens when the phone touches the tag.')}
           </DialogDescription>
         </DialogHeader>
+        {error && <p className="text-sm text-red-400">{error}</p>}
         {!waiting && (
           <Select value={cmd} onValueChange={setCmd}>
             <SelectTrigger>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { toast } from 'react-toastify';
+import { notify } from '@/lib/notify';
+import { useI18n } from '@/i18n';
 import { Capacitor } from '@capacitor/core';
 import {
   BleDroppedAfterConnectError,
@@ -16,7 +17,16 @@ import { DeviceStatus, parseStatusLine } from './status';
 
 type LogEntry = { ts: number; line: string };
 
-const BLE_PAIR_PENDING_TOAST_ID = 'ble-pair-pending';
+/**
+ * Why the app isn't connected, for the header and the connect dialog - a state, not a
+ * message that pops up and goes away. The UI words it (and offers retry or help).
+ */
+export type ConnectionIssue = {
+  kind: 'unreachable' | 'noAnswer' | 'lost' | 'rejected' | 'untrusted' | 'staleBond' | 'unsupported' | 'gone';
+  /** The lamp it's about, if any. */
+  id?: string;
+  name?: string;
+};
 // See connectingSinceRef's own comment - a real connect sequence (requestDevice
 // already happened; this is just the GATT connect+discover+handshake) should
 // always settle well under this.
@@ -63,6 +73,9 @@ type BleApi = {
   setAutoReconnect: (v: boolean) => void;
   autoReconnectState: 'idle' | 'connecting' | 'failed';
   autoReconnectDeviceName: string;
+  issue: ConnectionIssue | null;
+  /** The lamp waits for its switch/poti to be touched to accept this device. */
+  pairPending: boolean;
   knownDevices: Record<string, string>;
   forgetDevice: (id: string) => void;
   renameDevice: (id: string, name: string) => void;
@@ -77,7 +90,12 @@ type BleApi = {
 };
 
 export function useBle(): BleApi {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [status, setStatus] = useState<DeviceStatus>(INITIAL_STATUS);
+  const [issue, setIssue] = useState<ConnectionIssue | null>(null);
+  const [pairPending, setPairPending] = useState(false);
   const [log, setLogState] = useState<LogEntry[]>([]);
   const setLog = useCallback((v: LogEntry[] | ((prev: LogEntry[]) => LogEntry[])) => setLogState(v), []);
   const [liveLog, setLiveLog] = useState(true);
@@ -324,25 +342,27 @@ export function useBle(): BleApi {
     if (line.startsWith('STATUS|')) {
       statusCoreWaiterRef.current?.();
       // A completed status round-trip means the device is trusted (either
-      // it already was, or the physical gesture the toast below asked for
-      // just happened) - dismiss it rather than leaving it to sit there
-      // claiming confirmation is still needed.
-      toast.dismiss(BLE_PAIR_PENDING_TOAST_ID);
+      // it already was, or the physical gesture the pairing dialog asked for
+      // just happened).
+      setPairPending(false);
     }
     if (line.startsWith('BLE_PAIR_PENDING|') && !blePairPendingRef.current) {
       blePairPendingRef.current = true;
-      // autoClose: false (like the stale-bond toast above) - this is a
-      // live ~20s countdown on the device (BLE_PAIR_TIMEOUT_MS in
-      // comms.cpp), so the default toast duration could easily expire
-      // before the user notices and walks over to touch the switch/poti.
-      toast.info('Lamp needs physical confirmation - toggle the switch or poti to pair', {
-        toastId: BLE_PAIR_PENDING_TOAST_ID,
-        autoClose: false,
-      });
+      // A live ~20s countdown on the device (BLE_PAIR_TIMEOUT_MS in comms.cpp):
+      // the app shows its own dialog until STATUS| arrives or the link ends.
+      setPairPending(true);
     }
   }, [parseStatus, pushLog]);
 
-  const lastToast = useRef<string>('');
+  // One message for any command that didn't reach the lamp, with a retry. Not while the
+  // link is down - the header already says so, and every control would add its own.
+  const commandFailed = (retry: () => Promise<void>) => {
+    if (!cmdCharRef.current) return;
+    notify.failed(tRef.current('err.commandFailed', "The lamp didn't get that."), {
+      id: 'cmd-failed',
+      action: { label: tRef.current('btn.retry', 'Retry'), onClick: () => retry().catch(() => undefined) },
+    });
+  };
 
   const sendCmd = useCallback(
     async (cmd: string) => {
@@ -350,11 +370,8 @@ export function useBle(): BleApi {
         await writeLine(cmdCharRef.current, cmd);
         pushLog('> ' + cmd);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        if (lastToast.current !== msg) {
-          toast.error('Command failed: ' + msg);
-          lastToast.current = msg;
-        }
+        pushLog('Command failed: ' + (e instanceof Error ? e.message : String(e)));
+        commandFailed(() => sendCmd(cmd));
         throw e;
       }
     },
@@ -386,11 +403,8 @@ export function useBle(): BleApi {
         await sendCmdReliableSilent(cmd);
         pushLog('> ' + cmd);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        if (lastToast.current !== msg) {
-          toast.error('Command failed: ' + msg);
-          lastToast.current = msg;
-        }
+        pushLog('Command failed: ' + (e instanceof Error ? e.message : String(e)));
+        commandFailed(() => sendCmdReliable(cmd));
         throw e;
       }
     },
@@ -458,10 +472,8 @@ export function useBle(): BleApi {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         pushLog('Status error: ' + msg);
-        if (lastToast.current !== msg) {
-          toast.error('Status error: ' + msg);
-          lastToast.current = msg;
-        }
+        const id = deviceRef.current?.id;
+        setIssue({ kind: 'noAnswer', id, name: id ? knownDevicesRef.current[id] || deviceRef.current?.name : undefined });
         // cleanup() below calls disconnectDevice(), which fires the
         // browser's own 'gattserverdisconnected' event - attachListeners()'s
         // onDisc() handler already does the single-retry-then-stop dance for
@@ -495,6 +507,7 @@ export function useBle(): BleApi {
     deviceRef.current = null;
     connectedAtRef.current = 0;
     statusEverReadyRef.current = false;
+    setPairPending(false);
     cmdCharRef.current = null;
     statusCharRef.current = null;
     otaCharRef.current = null;
@@ -523,14 +536,11 @@ export function useBle(): BleApi {
           Date.now() - connectedAtRef.current < 6000;
         pushLog('Disconnected');
         cleanup();
-        if (suspiciouslyEarly) {
-          toast.error(
-            'Verbindung kurz nach dem Verbinden wieder abgebrochen, ohne dass Daten ankamen - ' +
-              'möglicherweise ein veralteter Bluetooth-Pairing-Eintrag (z.B. nach einem Reflash der Lampe). ' +
-              'Gerät in den System-Bluetooth-Einstellungen "vergessen"/entkoppeln und hier erneut verbinden.',
-            { autoClose: false },
-          );
-        }
+        setIssue({
+          kind: suspiciouslyEarly ? 'staleBond' : 'lost',
+          id: dev.id,
+          name: knownDevicesRef.current[dev.id] || dev.name,
+        });
         // (The Android app has its own, longer reconnect - see RECONNECT_DELAYS_MS.)
         if (!NATIVE_APP && autoReconnectRef.current && !autoReconnectRetryDoneRef.current) {
           autoReconnectRetryDoneRef.current = true;
@@ -548,7 +558,7 @@ export function useBle(): BleApi {
   );
 
   const connectWithDevice = useCallback(
-    async (dev?: BluetoothDevice | null, silent = false, quiet = false) => {
+    async (dev?: BluetoothDevice | null, silent = false) => {
       if (!dev) return;
       // Guard against concurrent gatt.connect() (manual connect racing the
       // auto-reconnect effect / StrictMode double-invoke) — BlueZ rejects
@@ -592,6 +602,7 @@ export function useBle(): BleApi {
         autoConnectAnyDisabledRef.current = false;
         localStorage.removeItem('ql-autoconnect-any-disabled');
         if (!silent) pushLog('Connected to ' + (dev.name || 'BLE'));
+        setIssue(null);
         await refreshStatus();
         // refreshStatus() swallows its own failures (logs + calls cleanup() internally instead
         // of throwing), so a disconnect during that call leaves us here with the link already
@@ -614,18 +625,13 @@ export function useBle(): BleApi {
         const lower = msg.toLowerCase();
         const untrusted = lower.includes('rejected unknown device') || lower.includes('unknown device');
         pushLog('Connect error: ' + msg);
-        if (quiet) {
-          // A background reconnect attempt: the overlay shows its progress, no toast per try.
-        } else if (e instanceof BleDroppedAfterConnectError) {
-          // The browser only reports a generic "GATT server is disconnected" DOMException for
-          // this - translate it into what's actually going on (see BleDroppedAfterConnectError).
-          toast.error(
-            'Device rejected the connection (likely outside the ~60s post-boot trust window). ' +
-              'Power-cycle the lamp and connect again right after it turns on.',
-          );
-        } else {
-          toast.error((untrusted ? 'Untrusted device: ' : 'Connect error: ') + msg);
-        }
+        // The browser only reports a generic "GATT server is disconnected" for a lamp that
+        // closes the link itself - see BleDroppedAfterConnectError.
+        setIssue({
+          kind: e instanceof BleDroppedAfterConnectError ? 'rejected' : untrusted ? 'untrusted' : 'unreachable',
+          id: dev.id,
+          name: knownDevicesRef.current[dev.id] || dev.name,
+        });
         setStatus((s) => ({ ...s, connecting: false }));
         cleanup();
         throw e;
@@ -649,38 +655,31 @@ export function useBle(): BleApi {
       setStatus((s) => ({ ...s, connecting: true }));
       autoReconnectRetryDoneRef.current = false;
       clearTimeout(reconnectTimerRef.current);
+      setIssue(null);
+      let picked = false;
       try {
         const dev = await requestDevice({ unfiltered });
+        picked = true;
+        setAutoReconnectDeviceName(knownDevicesRef.current[dev.id] || dev.name || '');
         await connectWithDevice(dev);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         pushLog('Connect error: ' + msg);
         setStatus((s) => ({ ...s, connecting: false }));
         cleanup();
-        // Chosen "Cancel" in the picker, or nothing matched the filters - an active, deliberate
-        // user decision either way, never a real error (the browser's own message for this is
-        // literally "User cancelled the requestDevice() chooser." - showing that as a scary red
-        // toast.error was the actual bug here, not the cancel itself). Offer the broader search
-        // as a one-click retry when there's a broader search left to offer; otherwise just leave
-        // it be - no toast at all, same as any other dismissed dialog.
+        // Chosen "Cancel" in the picker, or nothing matched the filters - a deliberate user
+        // decision, never an error. Offer the broader search when there is one left. A lamp
+        // that was picked but couldn't be connected already shows as the connection issue.
         const noSelection = e instanceof DOMException && e.name === 'NotFoundError';
         if (noSelection && !unfiltered) {
-          toast.info(
-            <span>
-              Kein Gerät ausgewählt oder keins passt zum Filter - Gerät evtl. nicht in der
-              gefilterten Liste.{' '}
-              <button
-                type="button"
-                className="font-semibold underline"
-                onClick={() => runConnectAttempt(true)}
-              >
-                Alle Bluetooth-Geräte anzeigen
-              </button>
-            </span>,
-            { autoClose: false },
-          );
-        } else if (!noSelection) {
-          toast.error('Connect error: ' + msg);
+          notify.info(tRef.current('ble.noneChosen', 'No lamp chosen. Not in the list?'), {
+            id: 'ble-none-chosen',
+            duration: 10000,
+            // A real tap, so the browser lets the second search open its chooser too.
+            action: { label: tRef.current('ble.showAll', 'Show all devices'), onClick: () => runConnectAttempt(true) },
+          });
+        } else if (!noSelection && !picked) {
+          notify.failed(tRef.current('ble.searchFailed', "Couldn't start the Bluetooth search."));
         }
       }
     },
@@ -690,7 +689,7 @@ export function useBle(): BleApi {
   const connect = useCallback(async () => {
     if (!navigator.bluetooth) {
       pushLog('Web Bluetooth not available');
-      toast.error('Web Bluetooth not available in this browser');
+      setIssue({ kind: 'unsupported' });
       return;
     }
     await runConnectAttempt(false);
@@ -728,7 +727,7 @@ export function useBle(): BleApi {
     setAutoReconnectState('connecting');
     setStatus((s) => ({ ...s, connecting: true }));
     try {
-      await connectWithDevice(dev, true, true);
+      await connectWithDevice(dev, true);
     } catch {
       /* logged by connectWithDevice */
     }
@@ -764,6 +763,7 @@ export function useBle(): BleApi {
     wantedIdRef.current = null;
     clearTimeout(reconnectTimerRef.current);
     setAutoReconnectState('idle');
+    setIssue(null);
     cleanup();
   }, [cleanup]);
 
@@ -794,7 +794,7 @@ export function useBle(): BleApi {
         setAutoReconnectState('connecting');
         setStatus((s) => ({ ...s, connecting: true }));
         autoReconnectRetryDoneRef.current = false;
-        await connectWithDevice(match, true, NATIVE_APP);
+        await connectWithDevice(match, true);
         setAutoReconnectState('idle');
       }
     } catch (e) {
@@ -807,7 +807,6 @@ export function useBle(): BleApi {
         scheduleReconnect();
         return;
       }
-      toast.error('Auto-reconnect failed: ' + msg);
       setAutoReconnectState('failed');
     }
   }, [connectWithDevice, pushLog, scheduleReconnect, setStatus]);
@@ -819,6 +818,7 @@ export function useBle(): BleApi {
     async (id: string) => {
       if (!navigator.bluetooth?.getDevices) return;
       clearTimeout(reconnectTimerRef.current);
+      setIssue(null);
       try {
         const devices = await navigator.bluetooth.getDevices();
         const btName = knownBtNamesRef.current[id] || knownDevicesRef.current[id];
@@ -831,11 +831,12 @@ export function useBle(): BleApi {
           dev = await requestDevice({ name: btName });
         }
         if (!dev) {
-          toast.error('Gerät nicht mehr verfügbar - bitte über "BLE verbinden" neu koppeln.');
+          setIssue({ kind: 'gone', id, name: knownDevicesRef.current[id] });
           setStatus((s) => ({ ...s, connecting: false }));
           return;
         }
         if (dev.id !== id) rememberDevice(dev, new Set(devices.map((d) => d.id)));
+        setAutoReconnectDeviceName(knownDevicesRef.current[dev.id] || dev.name || '');
         setStatus((s) => ({ ...s, connecting: true }));
         autoReconnectRetryDoneRef.current = false;
         await connectWithDevice(dev);
@@ -894,6 +895,8 @@ export function useBle(): BleApi {
       setAutoReconnect,
       autoReconnectState,
       autoReconnectDeviceName,
+      issue,
+      pairPending,
       knownDevices,
       renameDevice,
       forgetDevice,
@@ -912,6 +915,8 @@ export function useBle(): BleApi {
       autoReconnect,
       autoReconnectState,
       autoReconnectDeviceName,
+      issue,
+      pairPending,
       disconnect,
       connect,
       connectKnownDevice,

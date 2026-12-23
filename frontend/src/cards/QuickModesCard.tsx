@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { toast } from 'react-toastify';
+import { notify } from '@/lib/notify';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PatternPalette } from '@/components/PatternPalette';
@@ -43,7 +43,7 @@ export function QuickModesCard() {
     if (selection.length === 0) return;
     const filtered = selection.filter((n) => n <= quickMax);
     if (filtered.length === 0) {
-      toast.error('Quick list contains only invalid entries');
+      notify.failed(t('err.quickInvalid', 'None of the chosen entries exists on this lamp.'));
       return;
     }
     sendCmd(`quick ${filtered.join(',')}`).catch((e) => console.warn(e));

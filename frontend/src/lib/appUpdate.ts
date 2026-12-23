@@ -1,5 +1,5 @@
 import { Capacitor, CapacitorHttp, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import { toast } from 'react-toastify';
+import { notify } from './notify';
 
 /** Where CI publishes the Android app, next to the web app it is built from. */
 export const ANDROID_APK_URL = 'https://licht.kellerbase.de/android/Quarzlampe.apk';
@@ -55,27 +55,29 @@ const PROGRESS_TOAST = 'app-update-progress';
 export async function runAndroidUpdate(t: T): Promise<void> {
   const info = await AppUpdate.getInfo();
   if (!info.canInstall) {
-    toast.info(
+    notify.info(
       t(
         'app.updateAllowInstall',
         'Allow Quarzlampe to install apps on the page that just opened, then come back and tap "Update" again.',
       ),
-      { autoClose: false, toastId: 'app-update-permission' },
+      { id: 'app-update-permission', duration: 0, action: { label: t('app.updateNow', 'Update'), onClick: () => runAndroidUpdate(t) } },
     );
     await AppUpdate.openInstallPermissionSettings();
     return;
   }
-  toast.dismiss('app-update-permission');
-  toast.info(t('app.updateDownloading', 'Downloading update...'), { toastId: PROGRESS_TOAST, autoClose: false, progress: 0 });
+  notify.dismiss('app-update-permission');
+  notify.info(t('app.updateDownloading', 'Downloading update...'), { id: PROGRESS_TOAST, duration: 0, progress: 0 });
   const sub = await AppUpdate.addListener('progress', ({ percent }) => {
-    toast.update(PROGRESS_TOAST, { progress: Math.min(percent, 99) / 100 });
+    notify.update(PROGRESS_TOAST, { progress: Math.min(percent, 99) / 100 });
   });
   try {
     await AppUpdate.downloadAndInstall({ url: ANDROID_APK_URL });
-    toast.dismiss(PROGRESS_TOAST);
+    notify.dismiss(PROGRESS_TOAST);
   } catch (e) {
-    toast.dismiss(PROGRESS_TOAST);
-    toast.error(t('app.updateFailed', 'Update failed: ') + (e instanceof Error ? e.message : String(e)));
+    console.warn('update failed', e);
+    notify.failed(t('app.updateFailedPlain', "The update couldn't be downloaded."), {
+      action: { label: t('btn.retry', 'Retry'), onClick: () => runAndroidUpdate(t) },
+    });
   } finally {
     sub.remove();
   }
