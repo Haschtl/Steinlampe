@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- The app's own dark background behind the system bars, not a white strip -->
+        <item name="android:windowBackground">@color/ic_launcher_background</item>
     </style>
 
 

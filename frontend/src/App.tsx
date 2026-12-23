@@ -10,8 +10,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useConnection } from './context/connection';
 import { Trans, useI18n } from './i18n';
 import { AnimatedOutlet } from './components/PageTransition';
-import { Capacitor } from '@capacitor/core';
-import { ANDROID_APK_URL, newerAndroidVersionAvailable } from './lib/appUpdate';
+import { androidUpdateAvailable, isAndroidApp, runAndroidUpdate } from './lib/appUpdate';
 
 const NAV_INACTIVE_CLASS =
   'border-border text-text hover:border-accent hover:text-accent bg-panel/10 hover:bg-panel/60 focus-visible:bg-panel/70';
@@ -71,18 +70,27 @@ export function RootLayout() {
     if (!status.connected) setShowConnectOverlay(true);
   }, [status.connected]);
 
-  // Android app: say once per start when a newer version is out.
+  // Android app: offer a newer version once per start; it updates itself in place.
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    newerAndroidVersionAvailable().then((newer) => {
+    if (!isAndroidApp()) return;
+    androidUpdateAvailable().then((newer) => {
       if (!newer) return;
       toast.info(
-        <span>
-          {t('app.updateAvailable', 'A new version of the app is available.')}{' '}
-          <a className="font-semibold underline" href={ANDROID_APK_URL} target="_blank" rel="noopener noreferrer">
-            {t('app.updateDownload', 'Download')}
-          </a>
-        </span>,
+        ({ closeToast }) => (
+          <span>
+            {t('app.updateAvailable', 'A new version of the app is available.')}{' '}
+            <button
+              type="button"
+              className="font-semibold underline"
+              onClick={() => {
+                closeToast?.();
+                runAndroidUpdate(t);
+              }}
+            >
+              {t('app.updateNow', 'Update')}
+            </button>
+          </span>
+        ),
         { autoClose: false, toastId: 'app-update' },
       );
     });

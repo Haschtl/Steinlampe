@@ -4,7 +4,8 @@ import { Link2, Zap } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { Trans, useI18n } from '@/i18n';
 import { useConnection } from '@/context/connection';
-import { ANDROID_APK_URL } from '@/lib/appUpdate';
+import { ANDROID_APK_URL, androidUpdateAvailable, installedAndroidVersion, isAndroidApp, latestAndroidVersion, runAndroidUpdate } from '@/lib/appUpdate';
+import { useEffect, useState } from 'react';
 
 const bleGuids = [
   { label: 'Service', value: 'd94d86d7-1eaf-47a4-9d1e-7a90bf34e66b' },
@@ -322,11 +323,15 @@ export function HelpSection() {
               newer version is available. Requires Android 8 or newer.
             </Trans>
           </p>
-          <div className="flex flex-wrap gap-2">
-            <a className="pill" href={ANDROID_APK_URL} target="_blank" rel="noopener noreferrer">
-              <Trans k="help.androidAppDownload">Download APK</Trans>
-            </a>
-          </div>
+          {isAndroidApp() ? (
+            <AndroidAppUpdate />
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <a className="pill" href={ANDROID_APK_URL} target="_blank" rel="noopener noreferrer">
+                <Trans k="help.androidAppDownload">Download APK</Trans>
+              </a>
+            </div>
+          )}
         </CardContent>
       </Card>
       <Card className="md:col-span-2 xl:col-span-1">
@@ -380,6 +385,43 @@ export function HelpSection() {
           </Button>
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/** Inside the Android app: its version, and updating it in place. */
+function AndroidAppUpdate() {
+  const { t } = useI18n();
+  const [installed, setInstalled] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    installedAndroidVersion()
+      .then((v) => setInstalled(v.versionName))
+      .catch(() => undefined);
+  }, []);
+  const check = async () => {
+    setBusy(true);
+    try {
+      if (!(await latestAndroidVersion())) {
+        toast.error(t('app.updateUnreachable', 'Could not check for updates - no connection?'));
+        return;
+      }
+      if (await androidUpdateAvailable()) await runAndroidUpdate(t);
+      else toast.success(t('app.updateCurrent', 'The app is up to date.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {installed && (
+        <span className="text-xs text-muted">
+          {t('app.installedVersion', 'Installed version')}: {installed}
+        </span>
+      )}
+      <Button size="sm" onClick={check} disabled={busy}>
+        {t('app.updateCheck', 'Check for updates')}
+      </Button>
     </div>
   );
 }

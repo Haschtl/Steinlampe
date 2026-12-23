@@ -7,6 +7,10 @@ const config: CapacitorConfig = {
   appName: 'Quarzlampe',
   webDir: 'dist',
   backgroundColor: '#0b0f1a',
+  plugins: {
+    // Light status/navigation bar icons on the app's dark background.
+    SystemBars: { style: 'DARK' },
+  },
   android: {
     // OTA firmware files are fetched from the bundled assets; nothing needs cleartext.
     allowMixedContent: false,

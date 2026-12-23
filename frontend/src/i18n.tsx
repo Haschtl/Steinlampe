@@ -467,10 +467,18 @@ const translations: Record<Lang, Record<string, string>> = {
     "help.androidAppDesc":
       "Controls your lamps through Android's own Bluetooth: a lamp you connected once is found again reliably and reconnects straight away, without picking it from a list each time.",
     "help.androidAppInstall":
-      "Not in the Play Store: when Android asks, allow your browser to install apps. The app tells you when a newer version is available. Requires Android 8 or newer.",
+      "Not in the Play Store: when Android asks, allow your browser to install apps. The app updates itself when a newer version is available. Requires Android 8 or newer.",
     "help.androidAppDownload": "Download APK",
     "app.updateAvailable": "A new version of the app is available.",
-    "app.updateDownload": "Download",
+    "app.updateNow": "Update",
+    "app.updateAllowInstall":
+      "Allow Quarzlampe to install apps on the page that just opened, then come back and tap \"Update\" again.",
+    "app.updateDownloading": "Downloading update...",
+    "app.updateFailed": "Update failed: ",
+    "app.updateCheck": "Check for updates",
+    "app.updateCurrent": "The app is up to date.",
+    "app.updateUnreachable": "Could not check for updates - no connection?",
+    "app.installedVersion": "Installed version",
     "help.inputs": "Inputs & Controls",
     "help.input.switch": "Switch",
     "help.input.switchDesc":
@@ -960,10 +968,18 @@ const translations: Record<Lang, Record<string, string>> = {
     "help.androidAppDesc":
       "Steuert deine Lampen über Androids eigenes Bluetooth: Eine einmal verbundene Lampe wird zuverlässig wiedergefunden und verbindet sich direkt, ohne sie jedes Mal aus einer Liste wählen zu müssen.",
     "help.androidAppInstall":
-      "Nicht im Play Store: Wenn Android fragt, dem Browser erlauben, Apps zu installieren. Die App meldet sich, sobald es eine neue Version gibt. Benötigt Android 8 oder neuer.",
+      "Nicht im Play Store: Wenn Android fragt, dem Browser erlauben, Apps zu installieren. Die App aktualisiert sich selbst, sobald es eine neue Version gibt. Benötigt Android 8 oder neuer.",
     "help.androidAppDownload": "APK herunterladen",
     "app.updateAvailable": "Eine neue Version der App ist verfügbar.",
-    "app.updateDownload": "Herunterladen",
+    "app.updateNow": "Aktualisieren",
+    "app.updateAllowInstall":
+      "Auf der eben geöffneten Seite Quarzlampe erlauben, Apps zu installieren, dann zurückkommen und erneut auf \"Aktualisieren\" tippen.",
+    "app.updateDownloading": "Update wird heruntergeladen...",
+    "app.updateFailed": "Update fehlgeschlagen: ",
+    "app.updateCheck": "Nach Updates suchen",
+    "app.updateCurrent": "Die App ist auf dem neuesten Stand.",
+    "app.updateUnreachable": "Konnte nicht nach Updates suchen - keine Verbindung?",
+    "app.installedVersion": "Installierte Version",
     "help.inputs": "Eingaben & Bedienung",
     "help.input.switch": "Schalter",
     "help.input.switchDesc":

@@ -39,6 +39,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Self-update: hand a downloaded newer APK to the system installer (AppUpdatePlugin). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Bluetooth: the app only looks for lamps and never derives a location from a scan
          (neverForLocation), so Android 12+ asks for "Nearby devices" only, not for location.
