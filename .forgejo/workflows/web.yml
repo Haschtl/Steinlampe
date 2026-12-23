@@ -87,8 +87,19 @@ jobs:
           printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee' > "$ANDROID_HOME/licenses/android-sdk-license"
           export QL_VERSION_CODE=$(git rev-list --count HEAD)
           export QL_VERSION_NAME="$QL_VERSION_CODE-$(git rev-parse --short HEAD)"
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.jks
-          export QL_KEYSTORE=/tmp/release.jks QL_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          # Pasted secrets easily pick up a trailing newline or spaces - neither the
+          # base64 nor the password can contain any, so strip them.
+          PW=$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '[:space:]')
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/release.jks
+          # Compare against the real keystore without revealing anything secret
+          # (expected: 4288 bytes, sha256 bd1ce56f7493f90f..., password length 28).
+          echo "keystore: $(wc -c < /tmp/release.jks) bytes, sha256 $(sha256sum /tmp/release.jks | cut -c1-16)..., password length ${#PW}"
+          if ! keytool -list -keystore /tmp/release.jks -storepass "$PW" -alias quarzlampe > /dev/null 2>&1; then
+            echo "::error::ANDROID_KEYSTORE_PASSWORD does not open the keystore from ANDROID_KEYSTORE_BASE64 (or it has no key 'quarzlampe') - compare the values above"
+            rm -f /tmp/release.jks
+            exit 1
+          fi
+          export QL_KEYSTORE=/tmp/release.jks QL_KEYSTORE_PASSWORD="$PW"
           cd frontend
           pnpm exec cap sync android
           (cd android && ./gradlew assembleRelease --no-daemon --console=plain)
